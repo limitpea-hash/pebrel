@@ -10,7 +10,8 @@ fn bare_port_defaults_to_115200_8n1() {
             baud: 115_200,
             data_bits: 8,
             parity: Parity::None,
-            stop_bits: 1,
+            stop_bits: StopBits::One,
+            options: Default::default(),
         }
     );
 }
@@ -25,7 +26,8 @@ fn baud_and_frame_override_defaults() {
             baud: 9600,
             data_bits: 7,
             parity: Parity::Even,
-            stop_bits: 2,
+            stop_bits: StopBits::Two,
+            options: Default::default(),
         }
     );
 }
@@ -80,6 +82,10 @@ mod unix {
     }
 
     fn open() -> (File, EventLoopSender, Arc<FairMutex<Term<Events>>>) {
+        open_with_options("")
+    }
+
+    fn open_with_options(options: &str) -> (File, EventLoopSender, Arc<FairMutex<Term<Events>>>) {
         let (mut master, mut slave) = (0, 0);
         assert_eq!(
             unsafe {
@@ -101,7 +107,8 @@ mod unix {
         let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 16 };
         let terminal = Arc::new(FairMutex::new(Term::new(Default::default(), &size, Events)));
         let sender =
-            spawn_session(&format!("serial:{path}"), Arc::clone(&terminal), Events).unwrap();
+            spawn_session(&format!("serial:{path}{options}"), Arc::clone(&terminal), Events)
+                .unwrap();
         (master, sender, terminal)
     }
 
@@ -152,6 +159,44 @@ mod unix {
         sender.send(Msg::Shutdown).unwrap();
         wait_closed(&terminal);
         assert_eq!(received, expected);
+    }
+
+    #[test]
+    fn serial_unix_flow_modes_do_not_inherit_previous_driver_flags() {
+        for (options, software) in [(",9600,8N1,xonxoff", true), (",9600,8N1", false)] {
+            let (master, sender, terminal) = open_with_options(options);
+            let mut state: libc::termios = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::tcgetattr(master.as_raw_fd(), &mut state) }, 0);
+            let flags = libc::IXON | libc::IXOFF;
+            assert_eq!(state.c_iflag & flags, if software { flags } else { 0 });
+            assert_eq!(state.c_cflag & libc::CRTSCTS, 0);
+            sender.send(Msg::Shutdown).unwrap();
+            wait_closed(&terminal);
+        }
+    }
+
+    #[test]
+    fn serial_console_line_and_controls_use_only_local_feedback() {
+        use std::io::Read;
+        let (mut master, sender, terminal) = open_with_options(",9600,8N1,echo,keys");
+        let send = |bytes: &[u8]| sender.send(Msg::Input(bytes.to_vec().into())).unwrap();
+        send(&[1]);
+        send(&[3]);
+        send("中X".as_bytes());
+        send(&[127]);
+        send(b"\r");
+        let mut expected = &[0xd6u8, 0xd0, 13, 10][..];
+        while !expected.is_empty() {
+            let mut fd = libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            assert_eq!(unsafe { libc::poll(&mut fd, 1, 2000) }, 1);
+            let mut buf = [0; 32];
+            let n = master.read(&mut buf).unwrap();
+            assert!(n > 0);
+            expected = expected.strip_prefix(&buf[..n]).expect("unexpected serial bytes");
+        }
+        send(&[1]);
+        send(&[24]);
+        wait_closed(&terminal);
     }
 
     #[test]

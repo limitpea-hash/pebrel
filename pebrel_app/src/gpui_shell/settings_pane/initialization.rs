@@ -493,6 +493,7 @@ impl SettingsPane {
         let ssh_destination_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("example.com / 192.0.2.1"));
         // 端口键入即过滤：至多 5 位数字（旧壳同规则；范围校验在保存/测试时做）。
+        let serial_baud_input = cx.new(|cx| InputState::new(window, cx).placeholder("115200"));
         let ssh_port_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("22")
@@ -537,6 +538,7 @@ impl SettingsPane {
             ssh_library.notes.clone(),
             ssh_username_input.clone(),
             ssh_destination_input.clone(),
+            serial_baud_input.clone(),
             ssh_port_input.clone(),
             ssh_label_input.clone(),
             ssh_password_input.clone(),
@@ -766,6 +768,7 @@ impl SettingsPane {
             ssh_icon_refresh: None,
             ssh_username_input,
             ssh_destination_input,
+            serial_baud_input,
             ssh_port_input,
             ssh_label_input,
             ssh_password_input,

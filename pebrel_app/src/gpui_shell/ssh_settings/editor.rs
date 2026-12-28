@@ -67,13 +67,18 @@ impl SettingsPane {
         let avatar = self.ssh_avatar(icon, cx);
         let icon_popup = self.ssh_icon_popup(cx);
         let username_popup = self.ssh_username_popup(cx);
-        let content = if editor.advanced {
+        let serial = editor.serial.is_some();
+        let content = if let Some(draft) = editor.serial.as_ref() {
+            self.serial_fields(draft, window, cx)
+        } else if editor.advanced {
             self.ssh_editor_advanced(window, cx)
         } else {
             self.ssh_editor_basic(window, cx)
         };
         let theme = cx.theme();
-        let title = if editor.original_destination.is_some() {
+        let title = if serial {
+            language.text(Message::SerialTitle)
+        } else if editor.original_destination.is_some() {
             language.pick("编辑 SSH 主机", "Edit SSH host")
         } else {
             language.pick("添加 SSH 主机", "Add SSH host")
@@ -211,25 +216,27 @@ impl SettingsPane {
                                                 })),
                                         ),
                                 )
-                                .child(
-                                    h_flex()
-                                        .h(px(39.0))
-                                        .flex_shrink_0()
-                                        .px(px(EDITOR_PADDING))
-                                        .gap_6()
-                                        .border_b_1()
-                                        .border_color(theme.border)
-                                        .child(page_tab(
-                                            "ssh-editor-basic",
-                                            language.pick("基本", "General"),
-                                            false,
-                                        ))
-                                        .child(page_tab(
-                                            "ssh-editor-advanced",
-                                            language.pick("高级", "Advanced"),
-                                            true,
-                                        )),
-                                )
+                                .when(!serial, |dialog| {
+                                    dialog.child(
+                                        h_flex()
+                                            .h(px(39.0))
+                                            .flex_shrink_0()
+                                            .px(px(EDITOR_PADDING))
+                                            .gap_6()
+                                            .border_b_1()
+                                            .border_color(theme.border)
+                                            .child(page_tab(
+                                                "ssh-editor-basic",
+                                                language.pick("基本", "General"),
+                                                false,
+                                            ))
+                                            .child(page_tab(
+                                                "ssh-editor-advanced",
+                                                language.pick("高级", "Advanced"),
+                                                true,
+                                            )),
+                                    )
+                                })
                                 .child(
                                     v_flex()
                                         .flex_1()
@@ -287,21 +294,53 @@ impl SettingsPane {
                                         .border_color(theme.border)
                                         .bg(theme.muted)
                                         .rounded_b(px(13.0))
-                                        .child(
-                                            Button::new("ssh-editor-test")
-                                                .debug_selector(|| "ssh-editor-test".to_owned())
-                                                .label(if editor.testing() {
-                                                    language.pick("测试中…", "Testing...")
-                                                } else {
-                                                    language.pick("测试连接", "Test connection")
-                                                })
-                                                .ghost()
-                                                .small()
-                                                .loading(editor.testing())
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.test_ssh_editor(cx)
-                                                })),
-                                        )
+                                        .when(serial, |footer| {
+                                            footer.child(
+                                                Button::new("serial-connect")
+                                                    .debug_selector(|| "serial-connect".into())
+                                                    .label(
+                                                        language.text(
+                                                            Message::HostsQuickAddSaveAndConnect,
+                                                        ),
+                                                    )
+                                                    .primary()
+                                                    .small()
+                                                    .h(px(35.0))
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.save_ssh_editor(window, cx);
+                                                            if this.ssh_editor.is_none()
+                                                                && let Some(SshStatus::Saved(
+                                                                    address,
+                                                                )) = &this.ssh_status
+                                                            {
+                                                                cx.emit(
+                                                                    SettingsPaneEvent::LaunchSsh(
+                                                                        address.clone(),
+                                                                    ),
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                            )
+                                        })
+                                        .when(!serial, |footer| {
+                                            footer.child(
+                                                Button::new("ssh-editor-test")
+                                                    .debug_selector(|| "ssh-editor-test".to_owned())
+                                                    .label(if editor.testing() {
+                                                        language.pick("测试中…", "Testing...")
+                                                    } else {
+                                                        language.pick("测试连接", "Test connection")
+                                                    })
+                                                    .ghost()
+                                                    .small()
+                                                    .loading(editor.testing())
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.test_ssh_editor(cx)
+                                                    })),
+                                            )
+                                        })
                                         .child(
                                             h_flex()
                                                 .gap_2()

@@ -205,6 +205,7 @@ pub struct SettingsPane {
     /// SSH 编辑器的文本字段常驻，以便所有文本改动都能使进行中的测试失效。
     pub(super) ssh_username_input: Entity<InputState>,
     pub(super) ssh_destination_input: Entity<InputState>,
+    pub(super) serial_baud_input: Entity<InputState>,
     pub(super) ssh_port_input: Entity<InputState>,
     pub(super) ssh_label_input: Entity<InputState>,
     pub(super) ssh_password_input: Entity<InputState>,

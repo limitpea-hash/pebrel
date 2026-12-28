@@ -4,13 +4,63 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 
-use crate::serial_session::{Parity, SerialConfig};
+use crate::serial_session::{Flow, Parity, SerialConfig, StopBits};
+
+/// Discover devices without opening them (opening can toggle DTR and reset a board).
+#[cfg(unix)]
+pub(crate) fn available_ports() -> io::Result<Vec<String>> {
+    let mut ports = Vec::new();
+    for entry in std::fs::read_dir("/dev")? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if ["cu.", "ttyUSB", "ttyACM", "ttyS", "ttyAMA", "ttyTHS", "ttyXRUSB", "rfcomm"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        {
+            ports.push(format!("/dev/{name}"));
+        }
+    }
+    ports.sort_unstable();
+    Ok(ports)
+}
+
+#[cfg(windows)]
+pub(crate) fn available_ports() -> io::Result<Vec<String>> {
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let mut names = vec![0u16; 4096];
+    loop {
+        let n =
+            unsafe { QueryDosDeviceW(std::ptr::null(), names.as_mut_ptr(), names.len() as u32) };
+        if n != 0 {
+            let mut ports: Vec<_> = names[..n as usize]
+                .split(|c| *c == 0)
+                .map(String::from_utf16_lossy)
+                .filter_map(|name| name.strip_prefix("COM")?.parse::<u32>().ok())
+                .filter(|number| *number > 0)
+                .collect();
+            ports.sort_unstable();
+            ports.dedup();
+            return Ok(ports.into_iter().map(|n| format!("COM{n}")).collect());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error()
+            != Some(windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER as i32)
+            || names.len() >= 1024 * 1024
+        {
+            return Err(error);
+        }
+        names.resize(names.len() * 2, 0);
+    }
+}
 
 #[cfg(unix)]
 pub(crate) fn open(config: &SerialConfig) -> io::Result<File> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
 
+    if config.stop_bits == StopBits::OneAndHalf {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "1.5 stop bits require Windows"));
+    }
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -37,8 +87,18 @@ pub(crate) fn open(config: &SerialConfig) -> io::Result<File> {
         Parity::Even => termios.c_cflag |= libc::PARENB,
         Parity::Odd => termios.c_cflag |= libc::PARENB | libc::PARODD,
     }
-    if config.stop_bits == 2 {
+    if config.stop_bits == StopBits::Two {
         termios.c_cflag |= libc::CSTOPB;
+    }
+    termios.c_iflag &= !(libc::IXON | libc::IXOFF | libc::IXANY);
+    match config.options.flow {
+        Flow::None => {},
+        Flow::Software => {
+            termios.c_iflag |= libc::IXON | libc::IXOFF;
+            termios.c_cc[libc::VSTART] = 0x11;
+            termios.c_cc[libc::VSTOP] = 0x13;
+        },
+        Flow::Hardware => termios.c_cflag |= libc::CRTSCTS,
     }
     let speed = baud_constant(config.baud)?;
     check(unsafe { libc::cfsetispeed(&mut termios, speed) })?;
@@ -49,24 +109,47 @@ pub(crate) fn open(config: &SerialConfig) -> io::Result<File> {
     Ok(file)
 }
 
+#[cfg(windows)]
+pub(crate) fn baud_presets() -> impl Iterator<Item = u32> {
+    [
+        50, 75, 100, 105, 110, 150, 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200,
+        128000, 230400, 256000, 460800, 921600,
+    ]
+    .into_iter()
+}
+
+#[cfg(unix)]
+const SPEEDS: &[(u32, libc::speed_t)] = &[
+    (50, libc::B50),
+    (75, libc::B75),
+    (110, libc::B110),
+    (150, libc::B150),
+    (300, libc::B300),
+    (600, libc::B600),
+    (1200, libc::B1200),
+    (2400, libc::B2400),
+    (4800, libc::B4800),
+    (9600, libc::B9600),
+    (19200, libc::B19200),
+    (38400, libc::B38400),
+    (57600, libc::B57600),
+    (115200, libc::B115200),
+    (230400, libc::B230400),
+    #[cfg(target_os = "linux")]
+    (460800, libc::B460800),
+    #[cfg(target_os = "linux")]
+    (921600, libc::B921600),
+];
+
+#[cfg(unix)]
+pub(crate) fn baud_presets() -> impl Iterator<Item = u32> {
+    SPEEDS.iter().map(|&(rate, _)| rate)
+}
+
 #[cfg(unix)]
 fn baud_constant(baud: u32) -> io::Result<libc::speed_t> {
-    Ok(match baud {
-        1200 => libc::B1200,
-        2400 => libc::B2400,
-        4800 => libc::B4800,
-        9600 => libc::B9600,
-        19_200 => libc::B19200,
-        38_400 => libc::B38400,
-        57_600 => libc::B57600,
-        115_200 => libc::B115200,
-        230_400 => libc::B230400,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("unsupported baud rate: {baud}"),
-            ));
-        },
+    SPEEDS.iter().find(|(rate, _)| *rate == baud).map(|(_, speed)| *speed).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, format!("unsupported baud rate: {baud}"))
     })
 }
 
@@ -97,9 +180,22 @@ pub(crate) fn open(config: &SerialConfig) -> io::Result<File> {
         Parity::Odd => 1,
         Parity::Even => 2,
     };
-    dcb.StopBits = if config.stop_bits == 2 { 2 } else { 0 };
-    // fBinary | fParity | fDtrControl=ENABLE | fRtsControl=ENABLE；其余流控位清零。
-    dcb._bitfield = 1 | (u32::from(config.parity != Parity::None) << 1) | (1 << 4) | (1 << 12);
+    dcb.StopBits = match config.stop_bits {
+        StopBits::One => 0,
+        StopBits::OneAndHalf => 1,
+        StopBits::Two => 2,
+    };
+    // fBinary, fParity, DTR enabled. RTS must use HANDSHAKE for CTS flow control.
+    dcb._bitfield = 1 | (u32::from(config.parity != Parity::None) << 1) | (1 << 4);
+    dcb._bitfield |= match config.options.flow {
+        Flow::None => 1 << 12,
+        Flow::Hardware => (1 << 2) | (2 << 12),
+        Flow::Software => {
+            dcb.XonChar = 0x11;
+            dcb.XoffChar = 0x13;
+            (1 << 8) | (1 << 9) | (1 << 12)
+        },
+    };
     check(unsafe { SetCommState(handle, &dcb) })?;
     let timeouts = COMMTIMEOUTS {
         ReadIntervalTimeout: u32::MAX,

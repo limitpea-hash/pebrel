@@ -30,6 +30,7 @@ use crate::gpui_shell::widgets::NebulaButton;
 mod advanced;
 pub(super) mod editor;
 pub(super) mod library;
+mod serial;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod serial_tests;
 use crate::i18n::Message;
@@ -91,6 +92,8 @@ fn push_username_suggestion(suggestions: &mut Vec<String>, username: &str) {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SshValidationError {
+    SerialPort,
+    SerialBaud,
     InvalidPort,
     MissingDestination,
     UnsafeDestination,
@@ -99,6 +102,8 @@ pub(super) enum SshValidationError {
 impl SshValidationError {
     pub(super) fn text(self, language: crate::display::UiLanguage) -> &'static str {
         match self {
+            Self::SerialPort => language.text(Message::SerialBadPort),
+            Self::SerialBaud => language.text(Message::SerialBadBaud),
             Self::InvalidPort => language
                 .pick("端口需要是 1–65535 之间的数字", "The port must be a number from 1 to 65535"),
             Self::MissingDestination => language.pick(
@@ -147,6 +152,7 @@ impl SshEditorTestStatus {
 /// 这样输入事件可以统一使测试结果失效；草稿只保存认证、密钥和编辑身份。
 #[derive(Clone)]
 pub(super) struct SshEditorState {
+    serial: Option<serial::Draft>,
     /// 每次打开递增。文件选择器等异步回调只可写回发起它的编辑会话。
     pub(super) id: u64,
     pub(super) original_destination: Option<String>,
@@ -174,6 +180,7 @@ impl SshEditorState {
         Self {
             id,
             original_destination,
+            serial: None,
             advanced: false,
             connection: crate::ssh_profiles::SshConnectionOptions::default(),
             original_connection: crate::ssh_profiles::SshConnectionOptions::default(),
@@ -401,6 +408,12 @@ impl SettingsPane {
                 crate::ssh_profiles::SshProfiles::default()
             });
         let profile = destination.as_deref().map(|host| profiles.for_destination(host));
+        let serial = destination.as_deref().and_then(|host| {
+            profiles
+                .connection_destination(host)
+                .parse::<crate::serial_session::SerialConfig>()
+                .ok()
+        });
         let (address_with_user, port) = destination
             .as_deref()
             .map(|identity| {
@@ -471,7 +484,10 @@ impl SettingsPane {
             .update(cx, |input, cx| input.set_value(connection.jump_host.clone(), window, cx));
         let label = profile.and_then(|profile| profile.label).unwrap_or_default();
         self.ssh_username_input.update(cx, |input, cx| input.set_value(username, window, cx));
-        self.ssh_destination_input.update(cx, |input, cx| input.set_value(address, window, cx));
+        self.ssh_destination_input.update(cx, |input, cx| {
+            input.set_placeholder("example.com / 192.0.2.1", window, cx);
+            input.set_value(address, window, cx);
+        });
         self.ssh_port_input.update(cx, |input, cx| input.set_value(port, window, cx));
         self.ssh_label_input.update(cx, |input, cx| input.set_value(label, window, cx));
         // 存储的秘密绝不回填文本框；空值意味着编辑已有主机时保留原凭据。
@@ -500,6 +516,9 @@ impl SettingsPane {
         self.font_picker_open = false;
         self.ssh_test_task = None;
         self.ssh_editor = Some(editor);
+        if let Some(config) = serial {
+            self.edit_serial(config, window, cx);
+        }
         self.ssh_status = None;
         self.set_ssh_editor_masking(window, cx);
         self.ssh_destination_input.update(cx, |input, cx| input.focus(window, cx));
@@ -526,6 +545,9 @@ impl SettingsPane {
         &self,
         cx: &gpui::App,
     ) -> Result<String, SshValidationError> {
+        if let Some(draft) = self.ssh_editor.as_ref().and_then(|editor| editor.serial.as_ref()) {
+            return draft.destination(self, cx);
+        }
         let address = self.ssh_destination_input.read(cx).value().trim().to_string();
         // A serial address owns its port and baud settings. In particular, the
         // editor's default SSH username must not turn it into root@serial:….
@@ -774,6 +796,9 @@ impl SettingsPane {
             hosts.remove(original);
         }
         let label = match self.ssh_label_input.read(cx).value().trim() {
+            "" if editor.serial.is_some() => {
+                crate::serial_session::display_name(&destination).to_owned()
+            },
             "" => profiles.next_default_label(
                 crate::gpui_shell::config::ui_language(cx).pick("主机", "Host"),
             ),
@@ -877,6 +902,7 @@ impl SettingsPane {
         // 才删除它，避免前面的落盘失败反而丢掉仍可用的凭据。
         let credential_cleanup_error = original
             .as_deref()
+            .filter(|_| editor.serial.is_none())
             .filter(|old| *old != destination)
             .and_then(|old| crate::ssh_credentials::forget_password(old).err());
         // 只在落盘流程结束后清掉明文；编辑已有主机且密码框为空时不触碰

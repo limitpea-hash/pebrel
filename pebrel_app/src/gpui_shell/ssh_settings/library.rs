@@ -277,6 +277,7 @@ impl SettingsPane {
                     .child(
                         h_flex()
                             .gap_3()
+                            .flex_wrap()
                             .child(
                                 Button::new("hosts-exchange")
                                     .label(language.text(Message::HostsExchange))
@@ -305,6 +306,17 @@ impl SettingsPane {
                                                 }),
                                         )
                                     }),
+                            )
+                            .child(
+                                Button::new("serial-add")
+                                    .debug_selector(|| "serial-add".into())
+                                    .label(language.text(Message::SerialAdd))
+                                    .small()
+                                    .h(px(32.0))
+                                    .disabled(self.ssh_library.busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_serial(window, cx)
+                                    })),
                             )
                             .child(
                                 Button::new("ssh-add-host")
@@ -807,6 +819,9 @@ fn host_auth_label(
     language: crate::display::UiLanguage,
 ) -> String {
     use crate::ssh_profiles::SshAuthMode;
+    if let Ok(config) = profile.destination.parse::<crate::serial_session::SerialConfig>() {
+        return format!("{} · {}", language.text(Message::SerialTitle), config.baud);
+    }
     if profile.auth == SshAuthMode::PublicKey {
         if let Some(name) = profile.private_keys.first().and_then(|path| path.file_name()) {
             return language.format(Message::HostsKeyFile, &[("name", &name.to_string_lossy())]);

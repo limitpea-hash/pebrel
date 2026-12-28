@@ -76,3 +76,66 @@ fn serial_editor_saves_reloads_and_reopens_without_ssh_username(cx: &mut gpui::T
     });
     assert_eq!(crate::gpui_shell::ssh_hosts::SshHostLists::load().saved, vec![destination]);
 }
+
+#[gpui::test]
+fn serial_form_opens_validates_and_cancels_without_connecting(cx: &mut gpui::TestAppContext) {
+    let _lock = lock_theme_studio();
+    let _settings = SettingsBytesGuard::capture();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_global(crate::gpui_shell::config::Settings::load(pebrel_settings::ThemeName::Nord));
+    });
+    let mut pane_out = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let pane = cx.new(|cx| SettingsPane::new(window, cx));
+        pane.update(cx, |pane, cx| {
+            pane.manage_launcher_ssh(String::new(), false, window, cx);
+            pane.ssh_delete_confirm = None;
+        });
+        pane_out = Some(pane.clone());
+        gpui_component::Root::new(pane, window, cx)
+    });
+    let pane = pane_out.unwrap();
+    cx.simulate_resize(gpui::size(px(1000.0), px(860.0)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let add = cx.debug_bounds("serial-add").expect("serial entry in host library");
+    assert!(add.size.height >= px(32.0));
+    cx.simulate_click(add.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(cx.debug_bounds("ssh-editor-test").is_none());
+    let connect = cx.debug_bounds("serial-connect").expect("save and connect");
+    cx.simulate_click(connect.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(matches!(
+            pane.ssh_status,
+            Some(SshStatus::Validation(SshValidationError::SerialPort))
+        ));
+    });
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.ssh_destination_input.update(cx, |input, cx| {
+                input.set_value("COM12", window, cx);
+                input.focus(window, cx);
+            });
+            assert_eq!(
+                pane.ssh_destination_from_draft(cx).unwrap(),
+                "serial:COM12,115200,8N1,keys"
+            );
+            pane.serial_baud_input.update(cx, |input, cx| input.set_value("0", window, cx));
+            assert!(matches!(
+                pane.ssh_destination_from_draft(cx),
+                Err(SshValidationError::SerialBaud)
+            ));
+        });
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert!(pane.ssh_editor.is_none()));
+}

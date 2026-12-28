@@ -82,6 +82,7 @@ path = "../pebrel-completions"
 version = "2.7.2"
 
 [dependencies]
+encoding_rs = "0.8.35"
 anyhow = { version = "=1.0.104", optional = true }
 ahash = { version = "0.8.6", features = ["no-rng"] }
 ab_glyph_rasterizer = "=0.1.10"

@@ -5,7 +5,6 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
@@ -16,81 +15,12 @@ use pebrel_terminal::event_loop::{EventLoopSender, Msg, StreamProcessor};
 use pebrel_terminal::sync::FairMutex;
 use pebrel_terminal::term::Term;
 
-pub(crate) const SCHEME: &str = "serial:";
+use crate::i18n::Message;
+use console::Action;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Parity {
-    None,
-    Even,
-    Odd,
-}
-
-/// `serial:<port>[,<baud>[,<data><parity><stop>]]`，如 `serial:COM3,115200,8N1`；缺省 115200 8N1。
-/// 不含空白和 shell 元字符，因此可以直接作为 SSH 主机列表里的一个条目保存。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SerialConfig {
-    pub port: String,
-    pub baud: u32,
-    pub data_bits: u8,
-    pub parity: Parity,
-    pub stop_bits: u8,
-}
-
-impl FromStr for SerialConfig {
-    type Err = io::Error;
-
-    fn from_str(destination: &str) -> io::Result<Self> {
-        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
-        let rest = destination
-            .strip_prefix(SCHEME)
-            .ok_or_else(|| invalid(format!("not a serial destination: {destination}")))?;
-        let mut parts = rest.split(',');
-        let port = parts.next().unwrap_or_default();
-        if port.is_empty()
-            || port
-                .chars()
-                .any(|ch| ch.is_whitespace() || ch.is_control() || ";&|<>\"'`@".contains(ch))
-        {
-            return Err(invalid("invalid serial port name".into()));
-        }
-        let mut config = Self {
-            port: port.into(),
-            baud: 115_200,
-            data_bits: 8,
-            parity: Parity::None,
-            stop_bits: 1,
-        };
-        if let Some(baud) = parts.next() {
-            config.baud = baud
-                .parse()
-                .ok()
-                .filter(|baud| *baud > 0)
-                .ok_or_else(|| invalid(format!("invalid baud rate: {baud}")))?;
-        }
-        if let Some(frame) = parts.next() {
-            let bad = || invalid(format!("invalid frame format: {frame}"));
-            let &[data, parity, stop] = frame.as_bytes() else { return Err(bad()) };
-            config.data_bits = match data {
-                b'5'..=b'8' => data - b'0',
-                _ => return Err(bad()),
-            };
-            config.parity = match parity.to_ascii_uppercase() {
-                b'N' => Parity::None,
-                b'E' => Parity::Even,
-                b'O' => Parity::Odd,
-                _ => return Err(bad()),
-            };
-            config.stop_bits = match stop {
-                b'1' | b'2' => stop - b'0',
-                _ => return Err(bad()),
-            };
-        }
-        if parts.next().is_some() {
-            return Err(invalid(format!("unexpected serial option in {destination}")));
-        }
-        Ok(config)
-    }
-}
+mod config;
+mod console;
+pub(crate) use config::{Flow, Parity, SCHEME, SerialConfig, StopBits};
 
 /// 标签和提示里展示的端口名，不含参数。
 pub(crate) fn display_name(destination: &str) -> &str {
@@ -116,6 +46,11 @@ where
     let stream = Arc::new(Mutex::new(StreamProcessor::default()));
     let stopped = Arc::new(AtomicBool::new(false));
 
+    let mut codec = console::Receiver::default();
+    codec.set_gbk(config.options.gbk);
+    let decoder = Arc::new(Mutex::new(codec));
+    let read_decoder = Arc::clone(&decoder);
+    let mut console = console::Console::new(config.options);
     let read_terminal = Arc::clone(&terminal);
     let read_proxy = event_proxy.clone();
     let read_stream = Arc::clone(&stream);
@@ -134,7 +69,12 @@ where
                 },
                 Ok(n) => {
                     let mut stream = read_stream.lock().unwrap();
-                    stream.feed(&mut *read_terminal.lock(), &read_proxy, &buf[..n]);
+                    let mut decoder = read_decoder.lock().unwrap();
+                    let bytes = decoder.decode(&buf[..n]);
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    stream.feed(&mut *read_terminal.lock(), &read_proxy, bytes);
                     read_proxy.send_event(TerminalEvent::Wakeup);
                 },
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {},
@@ -163,7 +103,39 @@ where
             let timeout =
                 if pending.is_empty() { Duration::from_millis(100) } else { Duration::ZERO };
             match receiver.recv_timeout(timeout) {
-                Ok(Msg::Input(bytes)) if !bytes.is_empty() => pending.push_back(bytes),
+                Ok(Msg::Input(bytes)) if !bytes.is_empty() => {
+                    let action = console.input(bytes);
+                    if !console.feedback.is_empty() {
+                        render_local(&terminal, &event_proxy, &console.feedback);
+                    }
+                    let notice = match action {
+                        Action::Send(bytes) => {
+                            pending.push_back(bytes);
+                            None
+                        },
+                        Action::Wait => None,
+                        Action::Exit => {
+                            if !stopped.swap(true, Ordering::AcqRel) {
+                                terminal.lock().exit();
+                            }
+                            break;
+                        },
+                        Action::Encoding(gbk) => {
+                            decoder.lock().unwrap().set_gbk(gbk);
+                            Some(if gbk { "GBK" } else { "UTF-8" })
+                        },
+                        Action::Echo(enabled) => Some(language.text(if enabled {
+                            Message::SerialEchoOn
+                        } else {
+                            Message::SerialEchoOff
+                        })),
+                        Action::InvalidText => Some(language.text(Message::SerialInvalidText)),
+                        Action::LineFull => Some(language.text(Message::SerialLineFull)),
+                    };
+                    if let Some(notice) = notice {
+                        render_local(&terminal, &event_proxy, &format!("\r\n{notice}\r\n"));
+                    }
+                },
                 Ok(Msg::Input(_)) => {},
                 Ok(Msg::Resize(size) | Msg::ResizeGrid(size)) => {
                     resize(&terminal, &stream, &event_proxy, size);
@@ -229,6 +201,10 @@ fn render_error<H: EventListener>(
     message: &str,
 ) {
     let text = format!("\r\n\x1b[31m{message}\x1b[0m\r\n");
+    render_local(terminal, event_proxy, &text);
+}
+
+fn render_local<H: EventListener>(terminal: &Arc<FairMutex<Term<H>>>, event_proxy: &H, text: &str) {
     StreamProcessor::default().feed(&mut *terminal.lock(), event_proxy, text.as_bytes());
     event_proxy.send_event(TerminalEvent::Wakeup);
 }
