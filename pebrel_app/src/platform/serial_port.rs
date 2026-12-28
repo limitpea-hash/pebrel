@@ -6,6 +6,19 @@ use std::io;
 
 use crate::serial_session::{Flow, Parity, SerialConfig, StopBits};
 
+pub(crate) const PORT_EXAMPLE: &str = if cfg!(windows) {
+    "COM3"
+} else if cfg!(target_os = "macos") {
+    "/dev/cu.usbserial"
+} else {
+    "/dev/ttyUSB0"
+};
+
+/// Windows maps the long stop interval to 1.5 bits for a 5-bit word.
+pub(crate) fn long_stop_bits(data_bits: u8) -> StopBits {
+    if cfg!(windows) && data_bits == 5 { StopBits::OneAndHalf } else { StopBits::Two }
+}
+
 /// Discover devices without opening them (opening can toggle DTR and reset a board).
 #[cfg(unix)]
 pub(crate) fn available_ports() -> io::Result<Vec<String>> {

@@ -1,0 +1,84 @@
+name: Pebrel Serial Windows x64
+
+'on':
+  push:
+    branches:
+      - feat/serial-connect
+      - 'build/serial-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: serial-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: github.repository == 'limitpea-hash/pebrel'
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      PYTHONUTF8: "1"
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Read the checked-out manifest and verify platform boundaries
+        shell: pwsh
+        run: |
+          python scripts/check_platform_cfg.py
+          if ($LASTEXITCODE -ne 0) { throw 'Platform check failed' }
+          $version = python scripts/preview_release.py --print-package-version pebrel_app/Cargo.toml
+          if ($LASTEXITCODE -ne 0 -or !$version) { throw 'Missing package version' }
+          "PACKAGE_VERSION=$version" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: serial-windows-x64
+      - name: Prepare verified console runtime
+        shell: pwsh
+        run: ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture x64
+      - name: Test serial console and GPUI editor
+        run: >-
+          cargo test --locked --config .github/ci-profile.toml --profile ci
+          -p pebrel --bin pebrel --features gpui-test-support serial
+          -- --test-threads=1
+      - name: Build and verify portable GPUI package
+        shell: pwsh
+        run: |
+          ./scripts/package-release.ps1 -Version $env:PACKAGE_VERSION -Architecture x64 -OutputDirectory dist -TargetDirectory target
+      - name: Build installer
+        shell: pwsh
+        run: |
+          ./scripts/build-installer.ps1 -Version $env:PACKAGE_VERSION -Architecture x64 -OutputDirectory dist -TargetDirectory target
+      - name: Identify the serial build and checksum both packages
+        shell: pwsh
+        run: |
+          $base = "Pebrel-v$env:PACKAGE_VERSION-windows-x64"
+          $label = "Pebrel-Serial-v$env:PACKAGE_VERSION-$($env:GITHUB_SHA.Substring(0, 8))-windows-x64"
+          $checksums = foreach ($suffix in @('.zip', '-setup.exe')) {
+            $name = "$label$suffix"
+            Rename-Item -LiteralPath "dist/$base$suffix" -NewName $name
+            $digest = (Get-FileHash -LiteralPath "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$digest  $name"
+          }
+          $checksums | Set-Content dist/SHA256SUMS -Encoding utf8NoBOM
+          $checksums
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pebrel-Serial-Windows-x64-${{ github.run_number }}
+          path: |
+            dist/Pebrel-Serial-*.zip
+            dist/Pebrel-Serial-*-setup.exe
+            dist/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

@@ -7,6 +7,7 @@ use gpui_component::menu::PopupMenuItem;
 
 use super::editor::{editor_field, editor_hint, editor_input};
 use super::*;
+use crate::platform::serial_port;
 use crate::serial_session::{Flow, Parity, SerialConfig, StopBits};
 
 #[derive(Clone)]
@@ -75,17 +76,7 @@ impl SettingsPane {
         self.serial_baud_input
             .update(cx, |input, cx| input.set_value(config.baud.to_string(), window, cx));
         self.ssh_destination_input.update(cx, |input, cx| {
-            input.set_placeholder(
-                if cfg!(windows) {
-                    "COM3"
-                } else if cfg!(target_os = "macos") {
-                    "/dev/cu.usbserial"
-                } else {
-                    "/dev/ttyUSB0"
-                },
-                window,
-                cx,
-            );
+            input.set_placeholder(serial_port::PORT_EXAMPLE, window, cx);
             input.set_value(config.port.clone(), window, cx);
         });
         editor.serial = Some(Draft { config, ports: Vec::new(), scan: None, error: None });
@@ -101,9 +92,7 @@ impl SettingsPane {
         }
         draft.error = None;
         draft.scan = Some(Rc::new(cx.spawn(async move |this, cx| {
-            let ports = cx
-                .background_spawn(async { crate::platform::serial_port::available_ports() })
-                .await;
+            let ports = cx.background_spawn(async { serial_port::available_ports() }).await;
             let _ = this.update(cx, |pane, cx| {
                 let Some(draft) =
                     pane.ssh_editor.as_mut().filter(|e| e.id == id).and_then(|e| e.serial.as_mut())
@@ -198,7 +187,7 @@ impl SettingsPane {
                     .label(t(Message::SerialChoose))
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
-                        for rate in crate::platform::serial_port::baud_presets() {
+                        for rate in serial_port::baud_presets() {
                             let owner = owner.clone();
                             menu = menu.item(PopupMenuItem::new(rate.to_string()).on_click(
                                 move |_, window, cx| {
@@ -216,12 +205,14 @@ impl SettingsPane {
                         menu
                     }),
             );
-        let stop =
-            if cfg!(windows) && config.data_bits == 5 || config.stop_bits == StopBits::OneAndHalf {
-                vec![(StopBits::One, "1"), (StopBits::OneAndHalf, "1.5")]
-            } else {
-                vec![(StopBits::One, "1"), (StopBits::Two, "2")]
-            };
+        let long_stop = serial_port::long_stop_bits(config.data_bits);
+        let mut stop = vec![(StopBits::One, "1")];
+        if long_stop == StopBits::OneAndHalf || config.stop_bits == StopBits::OneAndHalf {
+            stop.push((StopBits::OneAndHalf, "1.5"));
+        }
+        if long_stop == StopBits::Two || config.stop_bits == StopBits::Two {
+            stop.push((StopBits::Two, "2"));
+        }
         let mut body =
             v_flex().w_full().gap_3().child(editor_field(t(Message::SerialPort), port_control));
         if let Some(SshStatus::Validation(error)) = &self.ssh_status {
@@ -245,7 +236,7 @@ impl SettingsPane {
                     vec![(5, "5"), (6, "6"), (7, "7"), (8, "8")],
                     |c, n| {
                         c.data_bits = n;
-                        if c.stop_bits == StopBits::OneAndHalf || (cfg!(windows) && n == 5) {
+                        if c.stop_bits != serial_port::long_stop_bits(n) {
                             c.stop_bits = StopBits::One;
                         }
                     },
