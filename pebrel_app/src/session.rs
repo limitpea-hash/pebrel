@@ -89,6 +89,9 @@ pub enum LaunchSession {
     /// A serial port (`serial:COM3,115200,8N1`); restoring reopens it.
     Serial {
         destination: String,
+        /// Runtime-only. Temporary panes are omitted from workspace snapshots.
+        #[serde(skip)]
+        temporary: bool,
     },
 }
 

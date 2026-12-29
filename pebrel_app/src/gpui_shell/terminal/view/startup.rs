@@ -315,15 +315,22 @@ impl TerminalView {
                     automatic_command_views,
                 ),
             ),
-            TerminalLaunch::Serial { destination } => (
+            TerminalLaunch::Serial { destination, temporary } => (
                 None,
                 crate::serial_session::display_name(&destination).to_owned(),
                 None,
                 crate::display::SuggestEnv::Shell {
-                    scope: crate::nebula_history::HistoryScope::Ssh(destination.clone()),
+                    scope: crate::nebula_history::HistoryScope::Ssh(if temporary {
+                        "serial:temporary".to_owned()
+                    } else {
+                        destination.clone()
+                    }),
                 },
                 None,
-                crate::session::LaunchSession::Serial { destination: destination.clone() },
+                crate::session::LaunchSession::Serial {
+                    destination: destination.clone(),
+                    temporary,
+                },
                 session::spawn_serial(&destination, initial, term_config, automatic_command_views),
             ),
         };

@@ -53,6 +53,67 @@ impl Draft {
 }
 
 impl SettingsPane {
+    pub(super) fn serial_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let language = crate::gpui_shell::config::ui_language(cx);
+        v_flex()
+            .w_full()
+            .gap(px(6.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.0))
+                            .text_size(px(22.0))
+                            .line_height(px(30.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(language.text(Message::SerialTitle)),
+                    )
+                    .child(
+                        Button::new("serial-add")
+                            .debug_selector(|| "serial-add".into())
+                            .icon(IconName::Plus)
+                            .label(language.text(Message::SerialAdd))
+                            .small()
+                            .h(px(32.0))
+                            .primary()
+                            .disabled(self.ssh_library.busy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_serial(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .line_height(px(21.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(language.text(Message::SerialSubtitle)),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn connect_serial_once(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.ssh_editor.as_ref().and_then(|editor| editor.serial.as_ref()) else {
+            return;
+        };
+        match draft.destination(self, cx) {
+            Ok(destination) => {
+                self.ssh_status = None;
+                self.close_ssh_editor(window, cx);
+                cx.emit(SettingsPaneEvent::ConnectSerialOnce(destination));
+            },
+            Err(error) => {
+                self.ssh_status = Some(SshStatus::Validation(error));
+                cx.notify();
+            },
+        }
+    }
+
     pub(super) fn add_serial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.ssh_library.busy || self.ssh_editor.is_some() {
             return;

@@ -49,6 +49,13 @@ impl NebulaWorkspace {
             SettingsPaneEvent::LaunchSsh(host) => {
                 self.add_ssh_terminal(host.clone(), window, cx);
             },
+            SettingsPaneEvent::ConnectSerialOnce(destination) => {
+                if self.settings_open {
+                    self.leave_settings(window, cx);
+                }
+                // The saved-host path also writes its recent destinations.
+                self.open_serial_tab(destination.clone(), true, window, cx);
+            },
             SettingsPaneEvent::InstallAgent(agent) => {
                 if let Some((launch, command)) = crate::ai_providers::install::launch(*agent) {
                     // 显式本机 shell，绝不沿用焦点 pane 的 SSH/WSL 身份执行安装。

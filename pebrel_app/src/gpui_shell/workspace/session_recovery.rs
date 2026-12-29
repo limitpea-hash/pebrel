@@ -8,6 +8,21 @@ use crate::i18n::Message;
 /// simultaneous burst. The active tab always restores immediately.
 const AGENT_RESTORE_STAGGER: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// A temporary serial tab may have acquired persistent siblings via split or dock.
+/// Prune just its transient leaves without changing the live workspace.
+fn persistent_tree(
+    tree: &SplitTree<u64>,
+    temporary: impl Iterator<Item = u64>,
+) -> Option<std::borrow::Cow<'_, SplitTree<u64>>> {
+    let mut result = std::borrow::Cow::Borrowed(tree);
+    for id in temporary {
+        if matches!(result.to_mut().remove_leaf(id), RemoveOutcome::WasRoot) {
+            return None;
+        }
+    }
+    Some(result)
+}
+
 impl NebulaWorkspace {
     pub(super) fn save_clean_window_session(
         &mut self,
@@ -279,6 +294,14 @@ impl NebulaWorkspace {
                 continue;
             }
             let WorkspaceTab::Terminal { panes, tree, focused, .. } = tab else { continue };
+            let temporary = panes.iter().filter_map(|pane| {
+                matches!(
+                    pane.view.read(cx).session_launch,
+                    LaunchSession::Serial { temporary: true, .. }
+                )
+                .then_some(pane.id)
+            });
+            let Some(tree) = persistent_tree(tree, temporary) else { continue };
             if ix == self.active {
                 active_out = tabs.len();
             }
@@ -300,15 +323,22 @@ impl NebulaWorkspace {
                     pane.custom_name.clone(),
                 )
             };
-            let layout = crate::gpui_shell::session_restore::layout_from_tree(tree, &leaf_data);
+            let layout = crate::gpui_shell::session_restore::layout_from_tree(&tree, &leaf_data);
+            let leaves = tree.leaves();
+            let active_pane = leaves.iter().position(|id| id == focused).unwrap_or(0);
             let cwd = panes
                 .iter()
-                .find(|pane| pane.id == *focused)
+                .find(|pane| pane.id == leaves[active_pane])
                 .map(|pane| pane.view.read(cx).cwd.clone())
                 .unwrap_or_default();
             let meta = self.meta(ix);
             let first_leaf = tree.first_leaf();
-            let launch = meta.launch.clone().unwrap_or_else(|| {
+            let launch = match meta.launch {
+                // The original tab owner may already have been closed or moved.
+                Some(LaunchSession::Serial { temporary: true, .. }) => leaf_data(first_leaf).2,
+                launch => launch,
+            }
+            .unwrap_or_else(|| {
                 // 兼容本次修复前已经在内存中的 Tab：SSH 仍可从首 Pane 取回；
                 // 旧本地 Tab 已经没有身份信息，只能诚实落为 Default。
                 panes
@@ -318,7 +348,6 @@ impl NebulaWorkspace {
                     .map(|host| LaunchSession::Ssh { host })
                     .unwrap_or(LaunchSession::Default)
             });
-            let active_pane = tree.leaves().iter().position(|id| id == focused).unwrap_or(0);
             tabs.push(TabSession {
                 cwd,
                 custom_name: meta.custom_name,
@@ -343,7 +372,20 @@ fn cold_start_cwd(
 
 #[cfg(test)]
 mod cold_start_tests {
-    use super::cold_start_cwd;
+    use super::{SplitDirection, SplitTree, cold_start_cwd, persistent_tree};
+
+    #[test]
+    fn temporary_serial_panes_are_omitted_without_losing_other_panes() {
+        let mut tree = SplitTree::leaf(7);
+        assert!(persistent_tree(&tree, [7].into_iter()).is_none());
+        assert!(tree.split_leaf(7, 8, SplitDirection::LeftRight, 0.5));
+        assert!(tree.split_leaf(8, 9, SplitDirection::TopBottom, 0.5));
+        let saved = persistent_tree(&tree, [7, 9].into_iter()).unwrap();
+        assert_eq!(saved.leaves(), vec![8]);
+        assert_eq!(tree.leaves(), vec![7, 8, 9]);
+        assert!(persistent_tree(&tree, [7, 8, 9].into_iter()).is_none());
+    }
+
     use std::path::PathBuf;
 
     #[test]

@@ -326,7 +326,8 @@ mod tests {
 
     #[test]
     fn serial_session_restore_and_duplicate_preserve_transport_and_options() {
-        let original = LaunchSession::Serial { destination: "serial:COM3,9600,7E2".into() };
+        let original =
+            LaunchSession::Serial { destination: "serial:COM3,9600,7E2".into(), temporary: false };
         let restored: LaunchSession =
             serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
         let (copied, cwd) = copy_launch(
@@ -336,7 +337,7 @@ mod tests {
         );
         assert_eq!(copied, original);
         assert!(matches!(NebulaWorkspace::terminal_launch_from_session(&copied, cwd),
-            crate::gpui_shell::terminal::view::TerminalLaunch::Serial { destination }
+            crate::gpui_shell::terminal::view::TerminalLaunch::Serial { destination, temporary: false }
                 if destination == "serial:COM3,9600,7E2"));
     }
 

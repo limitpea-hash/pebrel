@@ -22,9 +22,16 @@ impl SettingsPane {
     ) {
         self.settings_search_input.update(cx, |input, cx| input.set_value("", window, cx));
         self.search_origin_section = None;
-        self.active_section = SECTION_IDS.iter().position(|section| *section == "ssh").unwrap();
+        let serial = host.starts_with(crate::serial_session::SCHEME);
+        self.active_section = if serial {
+            SERIAL_SECTION
+        } else {
+            SECTION_IDS.iter().position(|section| *section == "ssh").unwrap()
+        };
         self.ssh_hosts = crate::gpui_shell::ssh_hosts::SshHostLists::load();
-        self.prepare_launcher_ssh_host(&host, window, cx);
+        if !serial {
+            self.prepare_launcher_ssh_host(&host, window, cx);
+        }
         if edit {
             self.open_ssh_editor(Some(host), window, cx);
         } else {

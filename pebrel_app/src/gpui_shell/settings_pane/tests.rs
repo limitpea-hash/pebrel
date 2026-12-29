@@ -556,11 +556,11 @@ fn ctrl_wheel_font_zoom_setting_is_searchable_and_has_a_visible_switch(
 }
 
 #[test]
-fn settings_nav_hides_providers_without_changing_stable_routes() {
+fn settings_nav_appends_serial_without_changing_stable_routes() {
     let visibility: Vec<_> = (0..SECTION_IDS.len()).map(is_nav_section_visible).collect();
     assert_eq!(
         visibility,
-        vec![true, true, true, false, true, true, true, true, true, true, true, true, true]
+        vec![true, true, true, false, true, true, true, true, true, true, true, true, true, true]
     );
     assert!(!is_nav_section_visible(SECTION_IDS.len()));
     assert!(!is_nav_section_visible(usize::MAX));
@@ -580,6 +580,7 @@ fn settings_nav_hides_providers_without_changing_stable_routes() {
             "agents",
             "mobile",
             "plugins",
+            "serial",
         ]
     );
 }
@@ -624,9 +625,9 @@ fn hidden_provider_navigation_keeps_prediction_search_reachable(cx: &mut gpui::T
 }
 
 #[test]
-fn settings_nav_starts_with_application_then_frequent_options() {
+fn settings_nav_places_serial_after_ssh() {
     let visible: Vec<_> = visible_nav_sections().collect();
-    assert_eq!(visible, vec![0, 1, 2, 10, PLUGINS_SECTION, 6, 7, 4, 5, 11, 8, 9]);
+    assert_eq!(visible, vec![0, 1, 2, 10, PLUGINS_SECTION, 6, 7, 4, SERIAL_SECTION, 5, 11, 8, 9]);
     let zh_labels: Vec<_> = visible
         .iter()
         .map(|index| section_label(*index, crate::display::UiLanguage::ZhCn))
@@ -642,6 +643,7 @@ fn settings_nav_starts_with_application_then_frequent_options() {
             "交互",
             "按键映射",
             "SSH",
+            "串口",
             "网络",
             "手机远程",
             "高级",
@@ -663,6 +665,7 @@ fn settings_nav_starts_with_application_then_frequent_options() {
             "Interaction",
             "Key Bindings",
             "SSH",
+            "Serial",
             "Network",
             "Phone Remote",
             "Advanced",

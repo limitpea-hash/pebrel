@@ -1,5 +1,11 @@
 {
   "serial": {
+    "nav": "Serial",
+    "search_terms": "serial COM UART baud port parity flow control",
+    "subtitle": "Choose a port and its settings. Connect opens a session without saving changes.",
+    "no_saved": "No saved serial connections",
+    "start_hint": "Select Add serial to get started.",
+    "connect_once_hint": "Connect once without saving or changing a profile.",
     "add": "Add serial",
     "title": "Serial connection",
     "port": "Serial port",

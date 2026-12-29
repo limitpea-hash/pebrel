@@ -25,5 +25,6 @@ pub enum TerminalLaunch {
     },
     Serial {
         destination: String,
+        temporary: bool,
     },
 }

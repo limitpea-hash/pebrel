@@ -434,6 +434,7 @@ impl SettingsPane {
             .ssh_hosts
             .merged()
             .into_iter()
+            .filter(|host| !host.starts_with(crate::serial_session::SCHEME))
             .filter(|host| editor.original_destination.as_deref() != Some(host))
             .map(|host| {
                 let label = labels.get(&host).cloned().unwrap_or_else(|| host.clone());

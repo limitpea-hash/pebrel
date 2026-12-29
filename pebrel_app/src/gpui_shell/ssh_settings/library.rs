@@ -70,6 +70,7 @@ pub(in crate::gpui_shell) struct HostLibraryState {
     scope: HostScope,
     group_filter: Option<String>,
     scroll: gpui::UniformListScrollHandle,
+    serial_scroll: gpui::UniformListScrollHandle,
     pub(super) busy: bool,
     sequence: u64,
 }
@@ -92,6 +93,7 @@ impl HostLibraryState {
             scope: HostScope::All,
             group_filter: None,
             scroll: Default::default(),
+            serial_scroll: Default::default(),
             busy: false,
             sequence: 0,
         }
@@ -127,6 +129,7 @@ impl SettingsPane {
         } else {
             self.ssh_hosts.merged()
         };
+        hosts.retain(|host| !host.starts_with(crate::serial_session::SCHEME));
         if self.ssh_library.scope == HostScope::Pinned {
             hosts.retain(|host| self.ssh_hosts.is_pinned(host));
         }
@@ -308,17 +311,6 @@ impl SettingsPane {
                                     }),
                             )
                             .child(
-                                Button::new("serial-add")
-                                    .debug_selector(|| "serial-add".into())
-                                    .label(language.text(Message::SerialAdd))
-                                    .small()
-                                    .h(px(32.0))
-                                    .disabled(self.ssh_library.busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_serial(window, cx)
-                                    })),
-                            )
-                            .child(
                                 Button::new("ssh-add-host")
                                     .debug_selector(|| "ssh-add-host".into())
                                     .icon(IconName::Plus)
@@ -346,7 +338,8 @@ impl SettingsPane {
 
     fn library_config_banner(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let language = crate::gpui_shell::config::ui_language(cx);
-        let hosts = self.ssh_hosts.merged();
+        let mut hosts = self.ssh_hosts.merged();
+        hosts.retain(|host| !host.starts_with(crate::serial_session::SCHEME));
         let configured = hosts.iter().filter(|host| self.ssh_hosts.is_from_config(host)).count();
         let hidden = self.ssh_hosts.hidden_hosts().len();
         h_flex()
@@ -636,18 +629,27 @@ impl SettingsPane {
             .into_any_element()
     }
 
-    pub(in crate::gpui_shell) fn section_ssh(
+    pub(in crate::gpui_shell) fn section_connections(
         &mut self,
+        serial: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let language = crate::gpui_shell::config::ui_language(cx);
-        let controls = self.library_controls(cx);
-        let header = self.library_header(cx);
-        let config_banner = self.library_config_banner(cx);
+        let controls = (!serial).then(|| self.library_controls(cx));
+        let header = if serial { self.serial_header(cx) } else { self.library_header(cx) };
+        let config_banner = (!serial).then(|| self.library_config_banner(cx));
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let hosts = self.filtered_library_hosts(cx);
+        let hosts = if serial {
+            self.ssh_hosts
+                .merged()
+                .into_iter()
+                .filter(|host| host.starts_with(crate::serial_session::SCHEME))
+                .collect()
+        } else {
+            self.filtered_library_hosts(cx)
+        };
         let host_count = hosts.len();
         let labels = self.ssh_hosts.profiles.labels();
         let icons = self.ssh_hosts.profiles.icons();
@@ -655,7 +657,7 @@ impl SettingsPane {
 
         let row_hosts = hosts.clone();
         let host_rows = gpui::uniform_list(
-            "ssh-library-hosts",
+            if serial { "serial-library-hosts" } else { "ssh-library-hosts" },
             host_count,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
@@ -672,11 +674,15 @@ impl SettingsPane {
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(&self.ssh_library.scroll)
+        .track_scroll(if serial {
+            &self.ssh_library.serial_scroll
+        } else {
+            &self.ssh_library.scroll
+        })
         .w_full()
         .h(px(HOST_ROW_HEIGHT * host_count.clamp(1, 8) as f32));
 
-        let hidden_rows = self.ssh_show_hidden.then(|| {
+        let hidden_rows = (!serial && self.ssh_show_hidden).then(|| {
             hidden
                 .iter()
                 .enumerate()
@@ -717,7 +723,11 @@ impl SettingsPane {
                 .collect::<Vec<_>>()
         });
 
-        let undo_bar = self.ssh_delete_undo.as_ref().map(|undo| (undo.host.clone(), undo.seq));
+        let undo_bar = self
+            .ssh_delete_undo
+            .as_ref()
+            .filter(|undo| undo.host.starts_with(crate::serial_session::SCHEME) == serial)
+            .map(|undo| (undo.host.clone(), undo.seq));
 
         div()
             .flex()
@@ -729,7 +739,7 @@ impl SettingsPane {
             .pt(px(16.0))
             .pb(px(110.0))
             .child(header)
-            .child(div().mt(px(10.0)).child(controls))
+            .when_some(controls, |page, controls| page.child(div().mt(px(10.0)).child(controls)))
             .children(
                 self.ssh_hosts
                     .load_error
@@ -751,30 +761,31 @@ impl SettingsPane {
                                 .py_6()
                                 .gap_1()
                                 .items_center()
-                                .child(
-                                    div()
-                                        .text_color(muted)
-                                        .child(language.text(Message::HostsNoMatches)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(language.tr("settings.ssh.empty_hint")),
-                                ),
+                                .child(div().text_color(muted).child(language.text(if serial {
+                                    Message::SerialNoSaved
+                                } else {
+                                    Message::HostsNoMatches
+                                })))
+                                .child(div().text_xs().text_color(muted).child(if serial {
+                                    language.text(Message::SerialStartHint)
+                                } else {
+                                    language.tr("settings.ssh.empty_hint")
+                                })),
                         )
                     })
                     .when_some(hidden_rows, |panel, rows| {
                         panel.child(v_flex().w_full().children(rows))
                     })
-                    .child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(crate::gpui_shell::theme::settings_hairline(cx))
-                            .child(config_banner),
-                    ),
+                    .when_some(config_banner, |panel, config_banner| {
+                        panel.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .border_t_1()
+                                .border_color(crate::gpui_shell::theme::settings_hairline(cx))
+                                .child(config_banner),
+                        )
+                    }),
             )
             .when_some(undo_bar, |group, (host, _)| {
                 group.child(div().h(px(8.0))).child(
@@ -871,9 +882,14 @@ fn host_actions(
                 .update(cx, |this, cx| this.open_ssh_editor(Some(edit_host.clone()), window, cx));
         },
     ))
-    .item(PopupMenuItem::new(language.text(Message::CommonCopy)).on_click(move |_, _, cx| {
-        let _ = copy_owner.update(cx, |this, cx| this.duplicate_ssh_host(copy_host.clone(), cx));
-    }))
+    .when(!host.starts_with(crate::serial_session::SCHEME), |menu| {
+        menu.item(PopupMenuItem::new(language.text(Message::CommonCopy)).on_click(
+            move |_, _, cx| {
+                let _ = copy_owner
+                    .update(cx, |this, cx| this.duplicate_ssh_host(copy_host.clone(), cx));
+            },
+        ))
+    })
     .item(
         PopupMenuItem::new(language.text(if pinned {
             Message::HostsUnpin

@@ -75,10 +75,19 @@ fn serial_editor_saves_reloads_and_reopens_without_ssh_username(cx: &mut gpui::T
         })
     });
     assert_eq!(crate::gpui_shell::ssh_hosts::SshHostLists::load().saved, vec![destination]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.close_ssh_editor(window, cx);
+            pane.manage_launcher_ssh(destination.to_owned(), true, window, cx);
+            assert!(pane.ssh_editor.as_ref().unwrap().serial.is_some());
+            pane.serial_baud_input.update(cx, |input, cx| input.set_value("57600", window, cx));
+        });
+    });
+    check_serial_connect_once(&pane, cx, "serial:COM3,57600,8N1");
 }
 
 #[gpui::test]
-fn serial_form_opens_validates_and_cancels_without_connecting(cx: &mut gpui::TestAppContext) {
+fn serial_form_validates_cancels_and_connects_once_without_saving(cx: &mut gpui::TestAppContext) {
     let _lock = lock_theme_studio();
     let _settings = SettingsBytesGuard::capture();
     cx.update(|cx| {
@@ -101,7 +110,17 @@ fn serial_form_opens_validates_and_cancels_without_connecting(cx: &mut gpui::Tes
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
-    let add = cx.debug_bounds("serial-add").expect("serial entry in host library");
+    assert!(cx.debug_bounds("serial-add").is_none());
+    assert!(cx.debug_bounds("ssh-add-host").is_some());
+    let nav = cx.debug_bounds("settings-nav-13").expect("dedicated serial section");
+    cx.simulate_click(nav.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(cx.debug_bounds("ssh-add-host").is_none());
+    assert!(cx.debug_bounds("ssh-config-banner").is_none());
+    let add = cx.debug_bounds("serial-add").expect("serial section add button");
     assert!(add.size.height >= px(32.0));
     cx.simulate_click(add.center(), gpui::Modifiers::default());
     cx.run_until_parked();
@@ -109,7 +128,9 @@ fn serial_form_opens_validates_and_cancels_without_connecting(cx: &mut gpui::Tes
         window.draw(cx).clear(cx);
     });
     assert!(cx.debug_bounds("ssh-editor-test").is_none());
-    let connect = cx.debug_bounds("serial-connect").expect("save and connect");
+    assert!(cx.debug_bounds("serial-save-connect").is_some());
+    assert!(cx.debug_bounds("ssh-editor-save").is_some());
+    let connect = cx.debug_bounds("serial-connect").expect("connect without saving");
     cx.simulate_click(connect.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     pane.read_with(cx, |pane, _| {
@@ -138,4 +159,47 @@ fn serial_form_opens_validates_and_cancels_without_connecting(cx: &mut gpui::Tes
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     pane.read_with(cx, |pane, _| assert!(pane.ssh_editor.is_none()));
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.add_serial(window, cx);
+            pane.ssh_destination_input.update(cx, |input, cx| input.set_value("COM12", window, cx));
+        });
+    });
+    check_serial_connect_once(&pane, cx, "serial:COM12,115200,8N1,keys");
+}
+
+fn check_serial_connect_once(
+    pane: &Entity<SettingsPane>,
+    cx: &mut gpui::VisualTestContext,
+    expected: &str,
+) {
+    let received = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let received = received.clone();
+        cx.subscribe(pane, move |_, event, _| match event {
+            SettingsPaneEvent::ConnectSerialOnce(address) => {
+                received.borrow_mut().push(address.clone())
+            },
+            SettingsPaneEvent::LaunchSsh(_) => panic!("must bypass saved host launch"),
+            _ => {},
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let profile_path = crate::display::nebula_data_dir().join("ssh_profiles.json");
+    let profiles = std::fs::read(&profile_path).ok();
+    let settings = std::fs::read(pebrel_settings::settings_path()).ok();
+    let saved = pane.read_with(cx, |pane, _| pane.ssh_hosts.saved.clone());
+    let connect = cx.debug_bounds("serial-connect").unwrap();
+    cx.simulate_click(connect.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(received.borrow().as_slice(), &[expected]);
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.ssh_editor.is_none());
+        assert_eq!(pane.ssh_hosts.saved, saved);
+    });
+    assert_eq!(std::fs::read(&profile_path).ok(), profiles);
+    assert_eq!(std::fs::read(pebrel_settings::settings_path()).ok(), settings);
 }

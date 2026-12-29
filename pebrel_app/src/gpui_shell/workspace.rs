@@ -1100,23 +1100,15 @@ impl NebulaWorkspace {
                 }
             }
         }
-        let (launch, session) = if destination.starts_with(crate::serial_session::SCHEME) {
-            (
-                crate::gpui_shell::terminal::view::TerminalLaunch::Serial {
-                    destination: destination.clone(),
-                },
-                crate::session::LaunchSession::Serial { destination },
-            )
-        } else {
-            (
-                crate::gpui_shell::terminal::view::TerminalLaunch::Ssh {
-                    destination: destination.clone(),
-                    cwd: remote_cwd,
-                    resume_target: None,
-                },
-                crate::session::LaunchSession::Ssh { host: destination },
-            )
+        if destination.starts_with(crate::serial_session::SCHEME) {
+            return self.open_serial_tab(destination, false, window, cx);
+        }
+        let launch = crate::gpui_shell::terminal::view::TerminalLaunch::Ssh {
+            destination: destination.clone(),
+            cwd: remote_cwd,
+            resume_target: None,
         };
+        let session = crate::session::LaunchSession::Ssh { host: destination };
         self.open_remote_tab(launch, session, window, cx);
     }
 

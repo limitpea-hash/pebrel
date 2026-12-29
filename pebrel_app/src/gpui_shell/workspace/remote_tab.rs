@@ -8,6 +8,18 @@ use crate::gpui_shell::terminal::view::TerminalLaunch;
 use crate::session::LaunchSession;
 
 impl NebulaWorkspace {
+    pub(super) fn open_serial_tab(
+        &mut self,
+        destination: String,
+        temporary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = LaunchSession::Serial { destination, temporary };
+        let launch = Self::terminal_launch_from_session(&session, None);
+        self.open_remote_tab(launch, session, window, cx);
+    }
+
     pub(super) fn open_remote_tab(
         &mut self,
         launch: TerminalLaunch,

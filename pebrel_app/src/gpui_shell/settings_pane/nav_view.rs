@@ -149,6 +149,9 @@ impl SettingsPane {
                         if this.active_section != ix || this.visible_nav_child(cx).is_none() {
                             this.active_nav_child = children.first().copied();
                         }
+                        if this.active_section != ix {
+                            this.ssh_status = None;
+                        }
                         this.active_section = ix;
                         cx.notify();
                     }))

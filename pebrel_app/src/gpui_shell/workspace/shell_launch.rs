@@ -468,8 +468,8 @@ impl NebulaWorkspace {
             LaunchSession::Ssh { host } => {
                 TerminalLaunch::Ssh { destination: host.clone(), cwd: None, resume_target: None }
             },
-            LaunchSession::Serial { destination } => {
-                TerminalLaunch::Serial { destination: destination.clone() }
+            LaunchSession::Serial { destination, temporary } => {
+                TerminalLaunch::Serial { destination: destination.clone(), temporary: *temporary }
             },
         }
     }

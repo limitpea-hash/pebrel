@@ -264,6 +264,13 @@ mod tests {
     }
 
     #[test]
+    fn serial_search_is_independent_of_ssh() {
+        use crate::display::UiLanguage;
+        assert_eq!(matching_sections("波特率", UiLanguage::EnUs), vec![SERIAL_SECTION]);
+        assert_eq!(matching_sections("serial", UiLanguage::ZhCn).first(), Some(&SERIAL_SECTION));
+    }
+
+    #[test]
     fn search_filters_navigation_without_an_extra_click() {
         let en = crate::display::UiLanguage::EnUs;
         let zh = crate::display::UiLanguage::ZhCn;

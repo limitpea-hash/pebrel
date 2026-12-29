@@ -296,8 +296,8 @@ impl SettingsPane {
                                         .rounded_b(px(13.0))
                                         .when(serial, |footer| {
                                             footer.child(
-                                                Button::new("serial-connect")
-                                                    .debug_selector(|| "serial-connect".into())
+                                                Button::new("serial-save-connect")
+                                                    .debug_selector(|| "serial-save-connect".into())
                                                     .label(
                                                         language.text(
                                                             Message::HostsQuickAddSaveAndConnect,
@@ -356,6 +356,30 @@ impl SettingsPane {
                                                             },
                                                         )),
                                                 )
+                                                .when(serial, |actions| {
+                                                    actions.child(
+                                                        Button::new("serial-connect")
+                                                            .debug_selector(|| {
+                                                                "serial-connect".into()
+                                                            })
+                                                            .label(
+                                                                language
+                                                                    .text(Message::HostsConnect),
+                                                            )
+                                                            .tooltip(language.text(
+                                                                Message::SerialConnectOnceHint,
+                                                            ))
+                                                            .small()
+                                                            .h(px(35.0))
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.connect_serial_once(
+                                                                        window, cx,
+                                                                    )
+                                                                },
+                                                            )),
+                                                    )
+                                                })
                                                 .child(
                                                     Button::new("ssh-editor-save")
                                                         .debug_selector(|| {

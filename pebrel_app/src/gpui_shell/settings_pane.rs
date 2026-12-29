@@ -108,6 +108,8 @@ pub enum SettingsPaneEvent {
     TerminalProfilesChanged,
     /// 设置页"连接"按钮：宿主开 SSH tab（连接语义在业务层）。
     LaunchSsh(String),
+    /// Validated draft that must bypass host persistence and session recovery.
+    ConnectSerialOnce(String),
     InstallAgent(crate::ai_agents::AgentKind),
 }
 
@@ -1634,7 +1636,9 @@ impl SettingsPane {
             1 => self.section_appearance(window, cx),
             2 => self.section_profiles(window, cx),
             3 => self.section_providers(window, cx),
-            4 => self.section_ssh(window, cx),
+            4 | SERIAL_SECTION => {
+                self.section_connections(self.active_section == SERIAL_SECTION, window, cx)
+            },
             5 => self.section_network(cx),
             6 => self.section_interaction(cx),
             7 => self.section_keymap(cx),
@@ -1783,7 +1787,7 @@ impl Render for SettingsPane {
                                                     .pt(px(design::CONTENT_PAD_TOP))
                                                     .pb(px(design::CONTENT_PAD_BOTTOM))
                                             })
-                                            .when(matches!(self.active_section, 4 | 9 | 10 | MOBILE_SECTION | PLUGINS_SECTION), |content| {
+                                            .when(matches!(self.active_section, 4 | 9 | 10 | MOBILE_SECTION | PLUGINS_SECTION | SERIAL_SECTION), |content| {
                                                 content.items_center()
                                             })
                                             .when(application_page, |content| content.max_w(px(960.0)))
