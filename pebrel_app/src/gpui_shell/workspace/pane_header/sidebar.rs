@@ -283,7 +283,11 @@ impl NebulaWorkspace {
         let language = crate::gpui_shell::config::ui_language(cx);
         let owner = cx.entity().downgrade();
         let focus = self.tabs[tab].focused_view().map(|view| view.read(cx).focus_handle(cx));
+        let serial_export = self.tabs[tab].focused_view().and_then(|view| {
+            crate::gpui_shell::terminal::view::TerminalView::serial_export_item(view, cx)
+        });
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let menu = menu.when_some(serial_export, |menu, item| menu.item(item).separator());
             Self::pane_actions_menu(
                 menu.when_some(focus, |menu, focus| menu.action_context(focus)),
                 owner,

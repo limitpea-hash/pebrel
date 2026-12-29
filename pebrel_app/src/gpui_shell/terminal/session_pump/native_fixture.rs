@@ -35,7 +35,8 @@ impl LocalPtyPump {
             let result = owner.update(cx, |view, cx| {
                 for _ in 0..BATCH_LIMIT {
                     let Ok(event) = rx.try_recv() else { break };
-                    exited |= matches!(event, TermEvent::Exit);
+                    exited |=
+                        matches!(event, TermEvent::Exit) && view.serial_destination().is_none();
                     view.process_event(event, cx);
                 }
             });

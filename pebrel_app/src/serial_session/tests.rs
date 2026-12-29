@@ -12,6 +12,7 @@ fn bare_port_defaults_to_115200_8n1() {
             parity: Parity::None,
             stop_bits: StopBits::One,
             options: Default::default(),
+            max_lines: 5000,
         }
     );
 }
@@ -28,6 +29,7 @@ fn baud_and_frame_override_defaults() {
             parity: Parity::Even,
             stop_bits: StopBits::Two,
             options: Default::default(),
+            max_lines: 5000,
         }
     );
 }
@@ -86,6 +88,11 @@ mod unix {
     }
 
     fn open_with_options(options: &str) -> (File, EventLoopSender, Arc<FairMutex<Term<Events>>>) {
+        let (master, sender, terminal, _) = open_named(options);
+        (master, sender, terminal)
+    }
+
+    fn open_named(options: &str) -> (File, EventLoopSender, Arc<FairMutex<Term<Events>>>, String) {
         let (mut master, mut slave) = (0, 0);
         assert_eq!(
             unsafe {
@@ -106,10 +113,40 @@ mod unix {
         let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_str().unwrap();
         let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 16 };
         let terminal = Arc::new(FairMutex::new(Term::new(Default::default(), &size, Events)));
-        let sender =
-            spawn_session(&format!("serial:{path}{options}"), Arc::clone(&terminal), Events)
-                .unwrap();
-        (master, sender, terminal)
+        let address = format!("serial:{path}{options}");
+        let sender = spawn_session(
+            prepare(&address).unwrap(),
+            Arc::clone(&terminal),
+            Events,
+            Transcript::default(),
+        )
+        .unwrap();
+        (master, sender, terminal, address)
+    }
+
+    #[test]
+    fn serial_manual_disconnect_reopens_the_same_port_with_a_fresh_queue() {
+        use std::io::Read;
+        let (mut master, sender, terminal, address) = open_named(",115200,8N1,keys");
+        sender.send(Msg::Input(vec![1].into())).unwrap();
+        sender.send(Msg::Input(vec![24].into())).unwrap();
+        wait_closed(&terminal);
+        assert!(sender.send(Msg::Input(vec![b'x'].into())).is_err());
+        let reopened = spawn_session(
+            prepare(&address).unwrap(),
+            Arc::clone(&terminal),
+            Events,
+            Transcript::default(),
+        )
+        .unwrap();
+        reopened.send(Msg::Input(vec![b'y'].into())).unwrap();
+        let mut fd = libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 2000) }, 1);
+        let mut byte = [0];
+        master.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'y']);
+        reopened.send(Msg::Shutdown).unwrap();
+        wait_closed(&terminal);
     }
 
     fn wait_closed(terminal: &Arc<FairMutex<Term<Events>>>) {

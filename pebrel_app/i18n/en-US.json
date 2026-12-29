@@ -1,5 +1,15 @@
 {
   "serial": {
+    "max_lines": "Maximum scrollback lines",
+    "bad_lines": "Enter a scrollback limit from 1 to 100000.",
+    "log_hint": "Right-click the tab to export the full log beyond scrollback. Closing the pane clears the temporary log.",
+    "connected": "Serial port connected",
+    "export": "Export full log",
+    "exported": "Serial log saved to {path}",
+    "export_failed": "Could not export the complete serial log. {error}",
+    "disconnected": "Serial port disconnected",
+    "connecting": "Connecting to serial port…",
+    "reconnect": "Reconnect (R)",
     "nav": "Serial",
     "search_terms": "serial COM UART baud port parity flow control",
     "subtitle": "Choose a port and its settings. Connect opens a session without saving changes.",

@@ -170,7 +170,9 @@ fn baud_constant(baud: u32) -> io::Result<libc::speed_t> {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{open, read, write};
+pub(crate) use windows::{Port, open, read, write};
+#[cfg(unix)]
+pub(crate) type Port = File;
 
 #[cfg(unix)]
 fn ready(file: &File, events: libc::c_short) -> io::Result<bool> {

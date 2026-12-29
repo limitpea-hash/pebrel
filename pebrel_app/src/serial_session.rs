@@ -20,7 +20,9 @@ use console::Action;
 
 mod config;
 mod console;
+mod transcript;
 pub(crate) use config::{Flow, Parity, SCHEME, SerialConfig, StopBits};
+pub(crate) use transcript::Transcript;
 
 /// 标签和提示里展示的端口名，不含参数。
 pub(crate) fn display_name(destination: &str) -> &str {
@@ -28,24 +30,46 @@ pub(crate) fn display_name(destination: &str) -> &str {
     rest.split(',').next().unwrap_or(rest)
 }
 
-pub(crate) fn spawn_session<H>(
-    destination: &str,
-    terminal: Arc<FairMutex<Term<H>>>,
-    event_proxy: H,
-) -> io::Result<EventLoopSender>
-where
-    H: EventListener + Clone + Send + Sync + 'static,
-{
+/// Device discovery and opening may block in a driver. Prepare the handles
+/// off the UI thread, without letting either worker touch the grid yet.
+pub(crate) struct PreparedPort {
+    config: SerialConfig,
+    reader: crate::platform::serial_port::Port,
+    writer: crate::platform::serial_port::Port,
+    language: crate::i18n::UiLanguage,
+}
+
+pub(crate) fn prepare(destination: &str) -> io::Result<PreparedPort> {
     let config: SerialConfig = destination.parse()?;
     let language =
         crate::i18n::LanguagePreference::from(pebrel_settings::RuntimeSettings::load().language)
             .resolved();
-    let mut writer = crate::platform::serial_port::open(&config)?;
-    let mut reader = writer.try_clone()?;
+    let writer = crate::platform::serial_port::open(&config)?;
+    let reader = writer.try_clone()?;
+    Ok(PreparedPort { config, reader, writer, language })
+}
+
+pub(crate) fn spawn_session<H>(
+    port: PreparedPort,
+    terminal: Arc<FairMutex<Term<H>>>,
+    event_proxy: H,
+    transcript: Transcript,
+) -> io::Result<EventLoopSender>
+where
+    H: EventListener + Clone + Send + Sync + 'static,
+{
+    let PreparedPort { config, reader, writer, language } = port;
     let (sender, receiver) = EventLoopSender::standalone()?;
     let stream = Arc::new(Mutex::new(StreamProcessor::default()));
     let stopped = Arc::new(AtomicBool::new(false));
 
+    let writer_end = Arc::new(ConnectionEnd {
+        transcript: transcript.clone(),
+        disconnected_label: language.text(Message::SerialDisconnected),
+        terminal: Arc::clone(&terminal),
+        disconnected: AtomicBool::new(false),
+    });
+    let reader_end = Arc::clone(&writer_end);
     let mut codec = console::Receiver::default();
     codec.set_gbk(config.options.gbk);
     let decoder = Arc::new(Mutex::new(codec));
@@ -56,9 +80,17 @@ where
     let read_stream = Arc::clone(&stream);
     let read_stopped = Arc::clone(&stopped);
     std::thread::Builder::new().name("serial-read".into()).spawn(move || {
+        // Drop the handle before releasing this worker's connection guard.
+        let connection_end = reader_end;
+        let mut reader = reader;
+        transcript.mark(&format!("{} · {}", language.text(Message::SerialConnected), config));
         let mut buf = [0u8; 4096];
         while !read_stopped.load(Ordering::Acquire) {
-            match crate::platform::serial_port::read(&mut reader, &mut buf) {
+            let result = crate::platform::serial_port::read(&mut reader, &mut buf);
+            if read_stopped.load(Ordering::Acquire) {
+                break;
+            }
+            match result {
                 // 读超时：借机结束超时的同步更新，保持与 SSH 路径一致。
                 Ok(0) => {
                     let mut stream = read_stream.lock().unwrap();
@@ -76,6 +108,8 @@ where
                     }
                     stream.feed(&mut *read_terminal.lock(), &read_proxy, bytes);
                     read_proxy.send_event(TerminalEvent::Wakeup);
+                    drop(stream);
+                    transcript.append(bytes);
                 },
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {},
                 Err(error) => {
@@ -85,7 +119,7 @@ where
                             &[("error", &error.to_string())],
                         );
                         render_error(&read_terminal, &read_proxy, &message);
-                        read_terminal.lock().exit();
+                        connection_end.disconnected.store(true, Ordering::Release);
                     }
                     return;
                 },
@@ -96,13 +130,19 @@ where
     // Construct before spawning: failed thread creation also stops the reader.
     let stop_guard = StopOnDrop(Arc::clone(&stopped));
     std::thread::Builder::new().name("serial-write".into()).spawn(move || {
+        let connection_end = writer_end;
+        let mut writer = writer;
         let _stop_guard = stop_guard;
         let mut pending = VecDeque::new();
         let mut offset = 0;
         while !stopped.load(Ordering::Acquire) {
             let timeout =
                 if pending.is_empty() { Duration::from_millis(100) } else { Duration::ZERO };
-            match receiver.recv_timeout(timeout) {
+            let message = receiver.recv_timeout(timeout);
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
+            match message {
                 Ok(Msg::Input(bytes)) if !bytes.is_empty() => {
                     let action = console.input(bytes);
                     if !console.feedback.is_empty() {
@@ -116,7 +156,7 @@ where
                         Action::Wait => None,
                         Action::Exit => {
                             if !stopped.swap(true, Ordering::AcqRel) {
-                                terminal.lock().exit();
+                                connection_end.disconnected.store(true, Ordering::Release);
                             }
                             break;
                         },
@@ -166,7 +206,7 @@ where
                             &[("error", &error.to_string())],
                         );
                         render_error(&terminal, &event_proxy, &message);
-                        terminal.lock().exit();
+                        connection_end.disconnected.store(true, Ordering::Release);
                     }
                     return;
                 },
@@ -174,6 +214,24 @@ where
         }
     })?;
     Ok(sender)
+}
+
+/// Publish a single disconnect after both workers have released their handles.
+/// Otherwise an immediate retry can collide with our own exclusive COM handle.
+struct ConnectionEnd<H: EventListener> {
+    transcript: Transcript,
+    disconnected_label: &'static str,
+    terminal: Arc<FairMutex<Term<H>>>,
+    disconnected: AtomicBool,
+}
+
+impl<H: EventListener> Drop for ConnectionEnd<H> {
+    fn drop(&mut self) {
+        if self.disconnected.load(Ordering::Acquire) {
+            self.transcript.mark(self.disconnected_label);
+            self.terminal.lock().exit();
+        }
+    }
 }
 
 struct StopOnDrop(Arc<AtomicBool>);

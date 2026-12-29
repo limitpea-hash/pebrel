@@ -160,9 +160,17 @@ impl Dimensions for GridSize {
     }
 }
 
+pub(super) struct SerialDisplay {
+    pub proxy: EventProxy,
+    pub transcript: crate::serial_session::Transcript,
+    pub exporting: bool,
+}
+
 pub struct TerminalSession {
     pub term: Arc<FairMutex<Term<EventProxy>>>,
     pub notifier: Notifier,
+    /// The grid and its mailbox outlive each serial device connection.
+    pub(super) serial: Option<Box<SerialDisplay>>,
     pub(super) native_prompt: super::event_mailbox::NativePromptState,
     /// PTY 直系 shell PID；关闭确认沿用旧壳 `busy_child(shell_pid)` 判据。
     /// SSH 没有本地 shell 进程，固定为 0。
@@ -213,6 +221,7 @@ pub(super) fn test_session_with_command_views(
     let (sender, receiver) = pebrel_terminal::event_loop::EventLoopSender::standalone().unwrap();
     (
         TerminalSession {
+            serial: None,
             term: Arc::new(FairMutex::new(term)),
             notifier: Notifier(sender),
             native_prompt: proxy.events.native_prompt.clone(),
@@ -353,6 +362,7 @@ pub fn spawn(
 
     Ok((
         TerminalSession {
+            serial: None,
             term,
             notifier,
             native_prompt,
@@ -368,14 +378,18 @@ pub fn spawn(
     ))
 }
 
-/// 启动一个串口会话：无 PTY，字节流直接进入 grid。端口打开失败由调用方展示。
-pub fn spawn_serial(
+/// Create the persistent display first. The view attaches a port asynchronously.
+pub fn serial_grid(
     destination: &str,
     window_size: WindowSize,
     term_config: Config,
     automatic_command_views: Arc<AtomicBool>,
 ) -> std::io::Result<SpawnedSession> {
-    let term_config = crate::ssh_session::terminal_config(term_config);
+    let mut term_config = crate::ssh_session::terminal_config(term_config);
+    term_config.scrolling_history = destination
+        .parse::<crate::serial_session::SerialConfig>()
+        .map(|config| config.max_lines)
+        .unwrap_or(crate::serial_session::SerialConfig::DEFAULT_LINES);
     let (proxy, rx, stage_rx) = EventProxy::channel(Arc::clone(&automatic_command_views));
 
     let grid = GridSize {
@@ -385,10 +399,16 @@ pub fn spawn_serial(
     let term = Arc::new(FairMutex::new(Term::new(term_config, &grid, proxy.clone())));
     let native_prompt = proxy.events.native_prompt.clone();
     let remote_connection = proxy.remote_connection.clone();
-    let sender = crate::serial_session::spawn_session(destination, Arc::clone(&term), proxy)?;
+    // A detached receiver drops input during opening, never replaying it on a later connection.
+    let (sender, _) = pebrel_terminal::event_loop::EventLoopSender::standalone()?;
 
     Ok((
         TerminalSession {
+            serial: Some(Box::new(SerialDisplay {
+                proxy,
+                transcript: Default::default(),
+                exporting: false,
+            })),
             term,
             notifier: Notifier(sender),
             native_prompt,
@@ -440,6 +460,7 @@ pub fn spawn_ssh(
 
     Ok((
         TerminalSession {
+            serial: None,
             term,
             notifier: Notifier(sender),
             native_prompt,
@@ -453,4 +474,28 @@ pub fn spawn_ssh(
         rx,
         stage_rx,
     ))
+}
+
+#[cfg(test)]
+#[test]
+fn serial_scrollback_is_per_pane_and_independent_from_export() {
+    use pebrel_terminal::vte::ansi::{Processor, StdSyncHandler};
+    let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 16 };
+    let (session, _, _) = serial_grid(
+        "serial:COM3,115200,8N1,lines=12",
+        size,
+        Config::default(),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let text = (0..100).map(|n| format!("line {n}\r\n")).collect::<String>();
+    let mut parser = Processor::<StdSyncHandler>::default();
+    parser.advance(&mut *session.term.lock(), text.as_bytes());
+    assert_eq!(session.term.lock().history_size(), 12);
+    let log = &session.serial.as_ref().unwrap().transcript;
+    log.append(text.as_bytes());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("log.txt");
+    log.export(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 }

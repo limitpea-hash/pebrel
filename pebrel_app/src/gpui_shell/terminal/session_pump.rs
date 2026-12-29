@@ -34,7 +34,8 @@ pub(super) fn attach(
             if this
                 .update(cx, |view: &mut TerminalView, cx| {
                     for event in std::iter::once(first).chain(tail) {
-                        done |= matches!(event, TermEvent::Exit);
+                        done |=
+                            matches!(event, TermEvent::Exit) && view.serial_destination().is_none();
                         view.process_event(event, cx);
                     }
                 })

@@ -40,6 +40,9 @@ impl Draft {
             .ok()
             .filter(|n| *n != 0)
             .ok_or(SshValidationError::SerialBaud)?;
+        config.max_lines =
+            SerialConfig::parse_lines(pane.serial_lines_input.read(cx).value().as_str())
+                .ok_or(SshValidationError::SerialLines)?;
         let address = config.to_string();
         address.parse::<SerialConfig>().map_err(|_| SshValidationError::SerialPort)?;
         if let Some(original) =
@@ -134,6 +137,8 @@ impl SettingsPane {
         editor.auth = crate::ssh_profiles::SshAuthMode::Auto;
         editor.save_password = false;
         editor.private_keys.clear();
+        self.serial_lines_input
+            .update(cx, |input, cx| input.set_value(config.max_lines.to_string(), window, cx));
         self.serial_baud_input
             .update(cx, |input, cx| input.set_value(config.baud.to_string(), window, cx));
         self.ssh_destination_input.update(cx, |input, cx| {
@@ -374,10 +379,19 @@ impl SettingsPane {
             ),
         )
         .when(opts.keys, |body| body.child(editor_hint(t(Message::SerialHelp), cx)))
-        .child(editor_field(
-            t(Message::SerialName),
-            editor_input(&self.ssh_label_input, t(Message::SerialName), window, cx),
-        ))
+        .child(
+            h_flex()
+                .gap_3()
+                .child(editor_field(
+                    t(Message::SerialMaxLines),
+                    editor_input(&self.serial_lines_input, t(Message::SerialMaxLines), window, cx),
+                ))
+                .child(editor_field(
+                    t(Message::SerialName),
+                    editor_input(&self.ssh_label_input, t(Message::SerialName), window, cx),
+                )),
+        )
+        .child(editor_hint(t(Message::SerialLogHint), cx))
         .child(self.host_organization_fields(window, cx))
     }
 }

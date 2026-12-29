@@ -10,7 +10,7 @@ impl TerminalView {
     }
 
     pub(in crate::gpui_shell) fn retain_on_exit(&self) -> bool {
-        self.hold_on_exit || self.local_session_failed()
+        self.hold_on_exit || self.serial_destination().is_some() || self.local_session_failed()
     }
 
     pub(super) fn local_startup_unconfirmed(&self) -> bool {
@@ -23,6 +23,23 @@ impl TerminalView {
 
     pub(in crate::gpui_shell) fn local_session_failed(&self) -> bool {
         self.ssh_destination.is_none() && (self.error.is_some() || self.retain_failed_session)
+    }
+
+    pub(super) fn exit_notice(&self, exited: &str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let Some(destination) = self.serial_destination() {
+            return self.serial_disconnect_notice(destination, exited, cx);
+        }
+        div()
+            .absolute()
+            .bottom_2()
+            .left_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(gpui::opaque_grey(0.2, 0.9))
+            .text_sm()
+            .child(exited.to_owned())
+            .into_any_element()
     }
 
     pub(super) fn session_failure_banner(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

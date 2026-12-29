@@ -162,10 +162,12 @@ fn serial_form_validates_cancels_and_connects_once_without_saving(cx: &mut gpui:
     cx.update(|window, cx| {
         pane.update(cx, |pane, cx| {
             pane.add_serial(window, cx);
+            assert_eq!(pane.serial_lines_input.read(cx).value().as_str(), "5000");
+            pane.serial_lines_input.update(cx, |input, cx| input.set_value("321", window, cx));
             pane.ssh_destination_input.update(cx, |input, cx| input.set_value("COM12", window, cx));
         });
     });
-    check_serial_connect_once(&pane, cx, "serial:COM12,115200,8N1,keys");
+    check_serial_connect_once(&pane, cx, "serial:COM12,115200,8N1,keys,lines=321");
 }
 
 fn check_serial_connect_once(

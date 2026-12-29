@@ -331,7 +331,7 @@ impl TerminalView {
                     destination: destination.clone(),
                     temporary,
                 },
-                session::spawn_serial(&destination, initial, term_config, automatic_command_views),
+                session::serial_grid(&destination, initial, term_config, automatic_command_views),
             ),
         };
         let shell_artwork = exec_context.as_ref().and_then(|context| {
@@ -523,6 +523,7 @@ impl TerminalView {
             exec_context,
             ssh_stage: None,
             ssh_retry_pending: false,
+            serial_connect_task: None,
             ssh_connect: None,
             ssh_connect_last_step: std::time::Instant::now(),
             ai_session: None,
@@ -611,6 +612,10 @@ impl TerminalView {
         // `set_color_scheme` 的同值去重吞掉，订阅方漏收第一条通知。
         if let Some(session) = &view.session {
             session.term.lock().set_color_scheme(view.palette.is_dark());
+        }
+        if is_serial && view.session.is_some() {
+            view.exited = Some(String::new());
+            view.connect_serial(cx);
         }
         view.refresh_ssh_label();
         view.restart_cursor_blink(cx);

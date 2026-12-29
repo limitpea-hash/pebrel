@@ -39,6 +39,7 @@ pub(crate) struct ConsoleOptions {
 pub(crate) struct SerialConfig {
     pub port: String,
     pub baud: u32,
+    pub max_lines: usize,
     pub data_bits: u8,
     pub parity: Parity,
     pub stop_bits: StopBits,
@@ -46,10 +47,17 @@ pub(crate) struct SerialConfig {
 }
 
 impl SerialConfig {
+    pub(crate) const DEFAULT_LINES: usize = 5000;
+
+    pub(crate) fn parse_lines(value: &str) -> Option<usize> {
+        value.trim().parse::<usize>().ok().filter(|n| (1..=100_000).contains(n))
+    }
+
     pub(crate) fn new(port: String) -> Self {
         Self {
             port,
             baud: 115_200,
+            max_lines: Self::DEFAULT_LINES,
             data_bits: 8,
             parity: Parity::None,
             stop_bits: StopBits::One,
@@ -82,6 +90,9 @@ impl std::fmt::Display for SerialConfig {
             if enabled {
                 f.write_str(flag)?;
             }
+        }
+        if self.max_lines != Self::DEFAULT_LINES {
+            write!(f, ",lines={}", self.max_lines)?;
         }
         Ok(())
     }
@@ -133,6 +144,7 @@ impl FromStr for SerialConfig {
             };
         }
         let options = &mut config.options;
+        let mut lines_set = false;
         for part in parts {
             match part {
                 "xonxoff" if options.flow == Flow::None => options.flow = Flow::Software,
@@ -140,6 +152,11 @@ impl FromStr for SerialConfig {
                 "gbk" if !options.gbk => options.gbk = true,
                 "echo" if !options.echo => options.echo = true,
                 "keys" if !options.keys => options.keys = true,
+                _ if !lines_set && part.starts_with("lines=") => {
+                    config.max_lines = Self::parse_lines(&part[6..])
+                        .ok_or_else(|| invalid(format!("invalid scrollback limit: {part}")))?;
+                    lines_set = true;
+                },
                 _ => return Err(invalid(format!("unexpected serial option: {part}"))),
             }
         }
@@ -156,6 +173,7 @@ mod tests {
         for destination in [
             "serial:COM11,9600,5O1.5,xonxoff,gbk,echo,keys",
             "serial:/dev/cu.usb,115200,8N1,rtscts",
+            "serial:COM12,115200,8N1,keys,lines=321",
         ] {
             assert_eq!(destination.parse::<SerialConfig>().unwrap().to_string(), destination);
         }
@@ -163,6 +181,14 @@ mod tests {
             "serial:COM3".parse::<SerialConfig>().unwrap().options,
             ConsoleOptions::default()
         );
+    }
+
+    #[test]
+    fn serial_history_limit_is_validated_and_old_addresses_keep_the_default() {
+        assert_eq!("serial:COM3".parse::<SerialConfig>().unwrap().max_lines, 5000);
+        for n in ["", "0", "-1", "100001", "5000,lines=4", "abc"] {
+            assert!(format!("serial:COM3,9600,8N1,lines={n}").parse::<SerialConfig>().is_err());
+        }
     }
 
     #[test]

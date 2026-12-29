@@ -181,10 +181,16 @@ impl NebulaWorkspace {
             .focused_view()
             .filter(|view| view.read(cx).can_choose_recovery_session())
             .cloned();
+        let serial_export = self.tabs[ix].focused_view().and_then(|view| {
+            crate::gpui_shell::terminal::view::TerminalView::serial_export_item(view, cx)
+        });
         let open_cwd =
             self.tabs[ix].focused_view().map(|view| open_working_directory_item(view, cx));
         let workspace = cx.entity().downgrade();
         let menu = TabMenuSurface::build(cx, px(228.0), move |mut menu| {
+            if let Some(item) = serial_export {
+                menu = menu.item(item).separator();
+            }
             if let Some(view) = choose_session {
                 menu = menu.item(
                     PopupMenuItem::new(language.text(Message::SessionChooseConversation)).on_click(

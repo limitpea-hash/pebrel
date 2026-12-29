@@ -208,6 +208,7 @@ pub struct SettingsPane {
     pub(super) ssh_username_input: Entity<InputState>,
     pub(super) ssh_destination_input: Entity<InputState>,
     pub(super) serial_baud_input: Entity<InputState>,
+    pub(super) serial_lines_input: Entity<InputState>,
     pub(super) ssh_port_input: Entity<InputState>,
     pub(super) ssh_label_input: Entity<InputState>,
     pub(super) ssh_password_input: Entity<InputState>,

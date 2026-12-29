@@ -30,6 +30,8 @@ mod program_status;
 mod reading;
 mod remote_activity;
 mod runtime;
+mod serial_export;
+mod serial_reconnect;
 mod session_failure;
 mod shell_pointer;
 mod ssh_reconnect;
@@ -418,6 +420,7 @@ pub struct TerminalView {
     /// SSH 连接阶段（业务层上报）：Ready 前画连接横幅，Failed 驻留错误。
     ssh_stage: Option<crate::ssh_session::SshStage>,
     ssh_retry_pending: bool,
+    serial_connect_task: Option<gpui::Task<()>>,
     /// SSH 连接卡片状态（旧壳 `display::ssh_connect::SshConnectState` 的
     /// 直接复用：阶段日志、粒子相位、进度插值、350ms 显示门槛都在里面）。
     pub(super) ssh_connect: Option<crate::display::ssh_connect::SshConnectState>,
@@ -838,7 +841,11 @@ impl TerminalView {
             },
             TermEvent::Exit => {
                 let message = crate::gpui_shell::config::ui_language(cx)
-                    .text(crate::i18n::Message::TerminalSessionEnded)
+                    .text(if self.serial_destination().is_some() {
+                        crate::i18n::Message::SerialDisconnected
+                    } else {
+                        crate::i18n::Message::TerminalSessionEnded
+                    })
                     .to_owned();
                 self.mark_exited(message, cx);
             },
@@ -994,7 +1001,10 @@ impl TerminalView {
         self.suggest.pending_command_prompt = None;
         if self.exited.is_none() {
             self.exited = Some(message);
-            cx.emit(TerminalViewEvent::Exited);
+            // A serial disconnect ends only the transport, not the pane's runtime identity.
+            if self.serial_destination().is_none() {
+                cx.emit(TerminalViewEvent::Exited);
+            }
         }
         self.sync_program_progress(cx);
         cx.notify();
@@ -1495,6 +1505,10 @@ impl TerminalView {
         if !self.focus_handle.is_focused(window) {
             return;
         }
+        if self.exited.is_some() && self.serial_destination().is_some() {
+            self.handle_serial_disconnect_key(event, window, cx);
+            return;
+        }
         if self.exited.is_some() || self.answer_reader.is_some() {
             return;
         }
@@ -1931,21 +1945,8 @@ impl Render for TerminalView {
                     }
                 }
             }
-            if let Some(exited) = &self.exited
-                && !self.local_session_failed()
-            {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .bottom_2()
-                        .left_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(gpui::opaque_grey(0.2, 0.9))
-                        .text_sm()
-                        .child(exited.clone()),
-                );
+            if let Some(exited) = &self.exited && !self.local_session_failed() {
+                root = root.child(self.exit_notice(exited, cx));
             }
         }
         if self.local_session_failed() {

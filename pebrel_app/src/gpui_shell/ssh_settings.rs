@@ -94,6 +94,7 @@ fn push_username_suggestion(suggestions: &mut Vec<String>, username: &str) {
 pub(super) enum SshValidationError {
     SerialPort,
     SerialBaud,
+    SerialLines,
     InvalidPort,
     MissingDestination,
     UnsafeDestination,
@@ -104,6 +105,7 @@ impl SshValidationError {
         match self {
             Self::SerialPort => language.text(Message::SerialBadPort),
             Self::SerialBaud => language.text(Message::SerialBadBaud),
+            Self::SerialLines => language.text(Message::SerialBadLines),
             Self::InvalidPort => language
                 .pick("端口需要是 1–65535 之间的数字", "The port must be a number from 1 to 65535"),
             Self::MissingDestination => language.pick(
