@@ -1,6 +1,7 @@
 //! Native serial configuration and bounded I/O. Unix handles remain nonblocking;
 //! Windows drivers receive finite read/write timeouts so shutdown can be consumed.
 
+#[cfg(unix)]
 use std::fs::{File, OpenOptions};
 use std::io;
 
@@ -167,59 +168,9 @@ fn baud_constant(baud: u32) -> io::Result<libc::speed_t> {
 }
 
 #[cfg(windows)]
-pub(crate) fn open(config: &SerialConfig) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Devices::Communication::{
-        COMMTIMEOUTS, DCB, GetCommState, SetCommState, SetCommTimeouts,
-    };
-
-    // COM10 及以上必须使用 `\\.\` 设备命名空间前缀。
-    let path = if config.port.starts_with(r"\\") {
-        config.port.clone()
-    } else {
-        format!(r"\\.\{}", config.port)
-    };
-    let file = OpenOptions::new().read(true).write(true).share_mode(0).open(path)?;
-    let handle = file.as_raw_handle();
-    let check = |status: i32| if status != 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
-    let mut dcb: DCB = unsafe { std::mem::zeroed() };
-    dcb.DCBlength = std::mem::size_of::<DCB>() as u32;
-    check(unsafe { GetCommState(handle, &mut dcb) })?;
-    dcb.BaudRate = config.baud;
-    dcb.ByteSize = config.data_bits;
-    dcb.Parity = match config.parity {
-        Parity::None => 0,
-        Parity::Odd => 1,
-        Parity::Even => 2,
-    };
-    dcb.StopBits = match config.stop_bits {
-        StopBits::One => 0,
-        StopBits::OneAndHalf => 1,
-        StopBits::Two => 2,
-    };
-    // fBinary, fParity, DTR enabled. RTS must use HANDSHAKE for CTS flow control.
-    dcb._bitfield = 1 | (u32::from(config.parity != Parity::None) << 1) | (1 << 4);
-    dcb._bitfield |= match config.options.flow {
-        Flow::None => 1 << 12,
-        Flow::Hardware => (1 << 2) | (2 << 12),
-        Flow::Software => {
-            dcb.XonChar = 0x11;
-            dcb.XoffChar = 0x13;
-            (1 << 8) | (1 << 9) | (1 << 12)
-        },
-    };
-    check(unsafe { SetCommState(handle, &dcb) })?;
-    let timeouts = COMMTIMEOUTS {
-        ReadIntervalTimeout: u32::MAX,
-        ReadTotalTimeoutMultiplier: 0,
-        ReadTotalTimeoutConstant: 20,
-        WriteTotalTimeoutMultiplier: 0,
-        WriteTotalTimeoutConstant: 100,
-    };
-    check(unsafe { SetCommTimeouts(handle, &timeouts) })?;
-    Ok(file)
-}
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::{open, read, write};
 
 #[cfg(unix)]
 fn ready(file: &File, events: libc::c_short) -> io::Result<bool> {
@@ -251,12 +202,6 @@ pub(crate) fn read(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     }
 }
 
-#[cfg(windows)]
-pub(crate) fn read(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    use std::io::Read;
-    file.read(buf)
-}
-
 #[cfg(unix)]
 pub(crate) fn write(file: &mut File, bytes: &[u8]) -> io::Result<usize> {
     use std::io::Write;
@@ -267,10 +212,4 @@ pub(crate) fn write(file: &mut File, bytes: &[u8]) -> io::Result<usize> {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(0),
         result => result,
     }
-}
-
-#[cfg(windows)]
-pub(crate) fn write(file: &mut File, bytes: &[u8]) -> io::Result<usize> {
-    use std::io::Write;
-    file.write(bytes)
 }
