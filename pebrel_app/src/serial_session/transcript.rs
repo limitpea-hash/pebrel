@@ -1,81 +1,74 @@
-//! A pane's device output spans connections and survives scrollback eviction.
-//! Only workers touch the anonymous spool. No user keystrokes are intercepted.
-use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+//! Retain the most recent logical lines of decoded serial output for one pane.
+//! The pane survives reconnects. Keyboard input is never intercepted here.
+use std::collections::VecDeque;
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-const CHUNK: usize = 64 * 1024;
+#[derive(Clone)]
+pub(crate) struct Transcript(Arc<Mutex<Capture>>);
 
-#[derive(Clone, Default)]
-pub(crate) struct Transcript(Arc<Mutex<Spool>>);
-
-#[derive(Default)]
-struct Spool {
-    output: Option<BufWriter<File>>,
-    error: Option<String>,
+struct Capture {
+    parser: pebrel_terminal::vte::Parser,
+    lines: Lines,
 }
 
-impl Spool {
-    fn file(&mut self) -> io::Result<&mut BufWriter<File>> {
-        if let Some(error) = &self.error {
-            return Err(io::Error::other(error.clone()));
-        }
-        if self.output.is_none() {
-            self.output = Some(BufWriter::with_capacity(CHUNK, tempfile::tempfile()?));
-        }
-        Ok(self.output.as_mut().unwrap())
-    }
+struct Lines {
+    limit: usize,
+    finished: VecDeque<Arc<str>>,
+    current: String,
+    after_cr: bool,
 }
 
 impl Transcript {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self(Arc::new(Mutex::new(Capture {
+            parser: pebrel_terminal::vte::Parser::new(),
+            lines: Lines {
+                limit,
+                finished: VecDeque::new(),
+                current: String::new(),
+                after_cr: false,
+            },
+        })))
+    }
+
     pub(crate) fn append(&self, bytes: &[u8]) {
-        let mut spool = self.0.lock().unwrap();
-        if spool.error.is_none()
-            && let Err(error) = spool.file().and_then(|file| file.write_all(bytes))
-        {
-            // Never break the live terminal, or present a partial file as complete.
-            spool.error = Some(error.to_string());
-        }
+        let mut capture = self.0.lock().unwrap();
+        let Capture { parser, lines } = &mut *capture;
+        parser.advance(lines, bytes);
     }
 
     pub(super) fn mark(&self, message: &str) {
         let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z").to_string();
-        // CAN terminates an incomplete escape sequence from a disconnected device.
-        self.append(format!("\x18\r\n[{time}] {message}\r\n").as_bytes());
-    }
-
-    // Limit the snapshot to bytes present at export start. Restore the append
-    // position before letting the reader log more data. Never hold the mutex
-    // while parsing or writing to the user's chosen destination.
-    fn read_chunk(&self, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
-        let mut spool = self.0.lock().unwrap();
-        let file = spool.file()?;
-        file.flush()?;
-        let file = file.get_mut();
-        let result = file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(bytes));
-        if let Err(error) = file.seek(SeekFrom::End(0)) {
-            spool.error = Some(error.to_string());
-            return Err(error);
+        let mut capture = self.0.lock().unwrap();
+        // A truncated escape sequence or partial UTF-8 input belongs to the old port.
+        capture.parser = pebrel_terminal::vte::Parser::new();
+        let lines = &mut capture.lines;
+        if !lines.current.is_empty() {
+            lines.finish();
         }
-        result
+        lines.after_cr = false;
+        lines.current = format!("[{time}] {message}");
+        lines.finish();
     }
 
     pub(crate) fn export(&self, path: &Path) -> io::Result<()> {
-        let length = self.0.lock().unwrap().file()?.seek(SeekFrom::End(0))?;
+        // Take a consistent snapshot without holding the reader lock for disk I/O.
+        let (finished, current) = {
+            let capture = self.0.lock().unwrap();
+            (capture.lines.finished.clone(), capture.lines.current.clone())
+        };
         let directory = path.parent().unwrap_or_else(|| Path::new("."));
         let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-        let mut parser = pebrel_terminal::vte::Parser::new();
-        let mut text = PlainText(String::with_capacity(CHUNK));
-        let mut buffer = vec![0; CHUNK];
-        let mut offset = 0;
-        while offset < length {
-            let n = (length - offset).min(CHUNK as u64) as usize;
-            self.read_chunk(offset, &mut buffer[..n])?;
-            parser.advance(&mut text, &buffer[..n]);
-            staged.write_all(text.0.as_bytes())?;
-            text.0.clear();
-            offset += n as u64;
+        {
+            let mut output = BufWriter::new(&mut staged);
+            for line in finished {
+                output.write_all(line.as_bytes())?;
+                output.write_all(b"\r\n")?;
+            }
+            output.write_all(current.as_bytes())?;
+            output.flush()?;
         }
         staged.as_file().sync_all()?;
         staged.persist(path).map_err(|err| err.error)?;
@@ -83,18 +76,45 @@ impl Transcript {
     }
 }
 
-// Preserve printed text, tabs and line boundaries. Escape sequences can
-// straddle both device packets and export chunks, so keep one streaming parser.
-struct PlainText(String);
+impl Lines {
+    fn reserve_line(&mut self) {
+        if self.finished.len() == self.limit {
+            self.finished.pop_front();
+        }
+    }
 
-impl pebrel_terminal::vte::Perform for PlainText {
+    fn finish(&mut self) {
+        self.reserve_line();
+        self.finished.push_back(Arc::from(self.current.as_str()));
+        self.current.clear();
+    }
+}
+
+// Preserve text, tabs and real blank lines. A split CRLF is one boundary.
+// A partial last line occupies a slot as soon as its first character arrives.
+impl pebrel_terminal::vte::Perform for Lines {
     fn print(&mut self, c: char) {
-        self.0.push(c);
+        self.after_cr = false;
+        if self.current.is_empty() {
+            self.reserve_line();
+        }
+        self.current.push(c);
     }
 
     fn execute(&mut self, byte: u8) {
-        if matches!(byte, b'\t' | b'\r' | b'\n') {
-            self.0.push(char::from(byte));
+        match byte {
+            b'\t' => self.print('\t'),
+            b'\r' => {
+                self.finish();
+                self.after_cr = true;
+            },
+            b'\n' => {
+                if !self.after_cr {
+                    self.finish();
+                }
+                self.after_cr = false;
+            },
+            _ => {},
         }
     }
 }
@@ -103,36 +123,55 @@ impl pebrel_terminal::vte::Perform for PlainText {
 mod tests {
     use super::*;
 
-    #[test]
-    fn serial_export_keeps_long_output_unicode_and_reconnects() {
+    fn export(log: &Transcript) -> String {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("output.txt");
-        let log = Transcript::default();
-        let prefix = "a".repeat(CHUNK - 1);
-        log.append(prefix.as_bytes());
-        log.append(b"\x1b[31");
-        log.append("m设备\x1b[0m\r\n".as_bytes());
         log.export(&path).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{prefix}设备\r\n"));
-        log.mark("offline");
-        log.mark("online");
-        log.append(b"next\tline\r\n");
-        log.export(&path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with(&prefix));
-        assert!(text.contains("offline") && text.contains("online"));
-        assert!(text.ends_with("next\tline\r\n"));
-        assert!(!text.contains('\x1b'));
+        std::fs::read_to_string(path).unwrap()
     }
 
     #[test]
-    fn serial_capture_failure_does_not_replace_existing_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("output.txt");
-        std::fs::write(&path, "old").unwrap();
-        let log = Transcript::default();
-        log.0.lock().unwrap().error = Some("no space".into());
-        assert!(log.export(&path).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    fn serial_export_only_keeps_latest_5000_lines() {
+        let log = Transcript::new(super::super::SerialConfig::DEFAULT_LINES);
+        for i in 1..=6000 {
+            log.append(format!("line {i}\r\n").as_bytes());
+        }
+        let text = export(&log);
+        assert_eq!(text.lines().count(), 5000);
+        assert!(text.starts_with("line 1001\r\n"));
+        assert!(text.ends_with("line 6000\r\n"));
+        log.append(b"6001");
+        let text = export(&log);
+        assert_eq!(text.lines().count(), 5000);
+        assert!(text.starts_with("line 1002\r\n"));
+        assert!(text.ends_with("6001"));
+    }
+
+    #[test]
+    fn serial_export_counts_split_crlf_empty_lines_and_unfinished_unicode() {
+        let log = Transcript::new(3);
+        assert_eq!(export(&log), "");
+        log.append(b"old\r");
+        log.append(b"\n\x1b[31");
+        log.append("m设备\x1b[0m\n".as_bytes());
+        assert_eq!(export(&log), "old\r\n设备\r\n");
+        log.append(b"\npart\tial");
+        assert_eq!(export(&log), "设备\r\n\r\npart\tial");
+        log.append(b"\r\n");
+        assert_eq!(export(&log), "设备\r\n\r\npart\tial\r\n");
+    }
+
+    #[test]
+    fn serial_export_counts_reconnect_markers_across_one_pane() {
+        let log = Transcript::new(3);
+        log.append(b"old");
+        log.mark("offline");
+        log.mark("online");
+        log.append(b"new\n");
+        let text = export(&log);
+        assert_eq!(text.lines().count(), 3);
+        assert!(!text.contains("old"));
+        assert!(text.contains("offline") && text.contains("online"));
+        assert!(text.ends_with("new\r\n"));
     }
 }

@@ -7,7 +7,7 @@ Proposed for review.
 ## Context
 
 Users need to revisit output and resume an interrupted device session in place.
-A configurable scrollback limit must not discard exportable history.
+The same per-pane line count must limit both scrollback and exported records.
 
 ## Evidence
 
@@ -23,27 +23,27 @@ queue. Report disconnection after both workers have released the device. Keep
 the serial event pump listening until its owner disappears. Gate retries while
 opening. Only a deliberate close should retire this pane.
 
-Append decoded device output to an anonymous buffered file per pane. Export
-a bounded snapshot in chunks through a streaming terminal parser and atomically
-publish the text file. Include connection boundaries and leave keyboard input
-out of capture. The optional lines setting changes grid history alone.
+Pass decoded device output through a streaming terminal parser into a per-pane
+line ring. Share the configured limit with grid history. Count real line breaks,
+including partial final lines and connection markers. Exclude keyboard input.
+Share finished lines with an export snapshot and publish the text atomically.
 
 ## Rejected alternatives
 
-A grid dump misses evicted text. Unbounded in-memory logs compete with grid
-storage. Automatic reopen can reset hardware or reconnect to a different device.
+A grid dump changes with window width. A growing temporary recording retains
+output older than the requested limit. Automatic reopen can reset hardware or reconnect to a different device.
 
 ## Consequences
 
-The temporary file grows with incoming data. Log errors must prevent a false
-success but cannot break live device use. An export holds the file alive until
-the snapshot finishes. A new application session starts with an empty log.
+Memory usage varies with line length. Repeated exports do not consume the
+record. A new application session starts with an empty log. A wrapped display
+line can occupy several grid rows while remaining one line in the export.
 
 ## Validation
 
 Serial tests exercise repeated disconnects and retry controls, queue isolation
-on a Unix PTY, limited scrollback, split escape sequences, extended logs and
-failed exports. Physical USB disconnect timing depends on the platform driver.
+on a Unix PTY, limited scrollback, split escape sequences, trailing partial lines and
+last-N exports. Physical USB disconnect timing depends on the platform driver.
 
 ## Supersedes
 

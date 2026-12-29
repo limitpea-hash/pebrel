@@ -118,7 +118,7 @@ mod unix {
             prepare(&address).unwrap(),
             Arc::clone(&terminal),
             Events,
-            Transcript::default(),
+            Transcript::new(SerialConfig::DEFAULT_LINES),
         )
         .unwrap();
         (master, sender, terminal, address)
@@ -136,7 +136,7 @@ mod unix {
             prepare(&address).unwrap(),
             Arc::clone(&terminal),
             Events,
-            Transcript::default(),
+            Transcript::new(SerialConfig::DEFAULT_LINES),
         )
         .unwrap();
         reopened.send(Msg::Input(vec![b'y'].into())).unwrap();

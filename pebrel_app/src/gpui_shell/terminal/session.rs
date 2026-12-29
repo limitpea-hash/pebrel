@@ -386,10 +386,11 @@ pub fn serial_grid(
     automatic_command_views: Arc<AtomicBool>,
 ) -> std::io::Result<SpawnedSession> {
     let mut term_config = crate::ssh_session::terminal_config(term_config);
-    term_config.scrolling_history = destination
+    let max_lines = destination
         .parse::<crate::serial_session::SerialConfig>()
         .map(|config| config.max_lines)
         .unwrap_or(crate::serial_session::SerialConfig::DEFAULT_LINES);
+    term_config.scrolling_history = max_lines;
     let (proxy, rx, stage_rx) = EventProxy::channel(Arc::clone(&automatic_command_views));
 
     let grid = GridSize {
@@ -406,7 +407,7 @@ pub fn serial_grid(
         TerminalSession {
             serial: Some(Box::new(SerialDisplay {
                 proxy,
-                transcript: Default::default(),
+                transcript: crate::serial_session::Transcript::new(max_lines),
                 exporting: false,
             })),
             term,
@@ -478,7 +479,7 @@ pub fn spawn_ssh(
 
 #[cfg(test)]
 #[test]
-fn serial_scrollback_is_per_pane_and_independent_from_export() {
+fn serial_scrollback_and_export_share_the_configured_limit() {
     use pebrel_terminal::vte::ansi::{Processor, StdSyncHandler};
     let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 16 };
     let (session, _, _) = serial_grid(
@@ -497,5 +498,6 @@ fn serial_scrollback_is_per_pane_and_independent_from_export() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("log.txt");
     log.export(&path).unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    let expected = (88..100).map(|n| format!("line {n}\r\n")).collect::<String>();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
 }
